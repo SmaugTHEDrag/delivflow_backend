@@ -10,10 +10,12 @@ DelivFlow delegates verification email delivery and action-token creation to Key
 4. **Clients → delivflow-backend → Service account roles:** assign the `realm-management` client roles `manage-users` and `view-users`. The backend uses these roles to create/delete users and re-fetch their verification state.
 5. **Clients → delivflow-backend → Client scopes → dedicated scope → Add mapper → By configuration → Audience:** add an access-token mapper with **Included Client Audience** set to `delivflow-backend`, **Add to access token** enabled, and **Add to ID token** disabled. The API requires this audience; do not disable its audience validation to work around missing token configuration.
 6. **Clients → the configured email-verification client → Settings:** allow the exact redirect URI in `KEYCLOAK_EMAIL_VERIFICATION_REDIRECT_URI` (and the corresponding web origin where required). Do not use a wildcard redirect in production.
-7. **Realm Settings → Themes → Email Theme:** select `delivflow`.
+7. **Realm Settings → Themes:** set **Email Theme** and **Login Theme** to `delivflow`.
 8. Configure an action-token lifetime appropriate for your security policy. The backend supplies `KEYCLOAK_EMAIL_VERIFICATION_LIFESPAN_SECONDS` on each action-email request.
 
 The backend sends `PUT /admin/realms/{realm}/users/{id}/execute-actions-email` with the JSON body `["VERIFY_EMAIL"]`, plus `client_id`, `redirect_uri`, and `lifespan` query parameters.
+
+The `delivflow` email theme uses Keycloak's `executeActions.ftl` for this endpoint and retains Keycloak-generated action links and expiration formatting. Its login theme inherits from `keycloak.v2`, overrides `login-verify-email.ftl`, and customizes `info.ftl` only for VERIFY_EMAIL action-token confirmation and successful VERIFY_EMAIL completion; other info states retain Keycloak's default content. The current Docker Compose service uses the floating `latest` tag; the running Keycloak instance used as the template baseline is 26.8.0, so review these overrides against the deployed version when upgrading.
 
 ## Sync and reconciliation
 
