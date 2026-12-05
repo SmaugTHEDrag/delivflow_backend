@@ -21,6 +21,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -234,6 +235,64 @@ public class KeycloakAuthService {
         }
     }
 
+    /** Exchange a PKCE-protected authorization code issued to the backend client. */
+    public KeycloakTokenResponse exchangeGoogleAuthorizationCode(
+            String code, String codeVerifier, String nonce) {
+        if (code == null || code.isBlank()
+                || codeVerifier == null || !codeVerifier.matches("[A-Za-z0-9._~-]{43,128}")
+                || nonce == null || nonce.isBlank()) {
+            throw new BadCredentialsException("Google sign in could not be completed");
+        }
+        requireBackendClientSecret();
+
+        MultiValueMap<String, String> form = grantType("authorization_code");
+        form.add("client_id", properties.getBackendClientId());
+        form.add("client_secret", properties.getBackendClientSecret());
+        form.add("code", code);
+        form.add("redirect_uri", properties.getGoogleLoginRedirectUri());
+        form.add("code_verifier", codeVerifier);
+
+        try {
+            KeycloakTokenResponse response = restClient.post()
+                    .uri(properties.getTokenEndpoint())
+                    .contentType(MediaType.APPLICATION_FORM_URLENCODED)
+                    .body(form)
+                    .retrieve()
+                    .body(KeycloakTokenResponse.class);
+
+            if (response == null
+                    || response.accessToken() == null || response.accessToken().isBlank()
+                    || response.refreshToken() == null || response.refreshToken().isBlank()
+                    || response.expiresIn() == null
+                    || response.idToken() == null || response.idToken().isBlank()) {
+                throw new KeycloakIntegrationException("Keycloak social login response was incomplete");
+            }
+
+            Jwt accessToken = decodeValidatedToken(response.accessToken());
+            Jwt idToken = decodeValidatedToken(response.idToken());
+            if (!nonce.equals(idToken.getClaimAsString("nonce"))
+                    || !java.util.Objects.equals(accessToken.getSubject(), idToken.getSubject())) {
+                throw new BadCredentialsException("Google sign in could not be completed");
+            }
+            return response;
+        } catch (RestClientResponseException ex) {
+            log.warn("Keycloak authorization-code exchange rejected: category=oauth_rejected status={} realm={}",
+                    ex.getStatusCode().value(), properties.getRealm());
+            if (ex.getStatusCode().is4xxClientError()) {
+                throw new BadCredentialsException("Google sign in could not be completed");
+            }
+            throw new KeycloakIntegrationException("Google sign in is temporarily unavailable");
+        } catch (JwtException | IllegalArgumentException ex) {
+            log.warn("Keycloak social login token validation failed: category=jwt_validation_failed realm={}",
+                    properties.getRealm());
+            throw new BadCredentialsException("Google sign in could not be completed");
+        } catch (RestClientException ex) {
+            log.error("Keycloak authorization-code exchange failed: category=oauth_unavailable realm={}",
+                    properties.getRealm());
+            throw new KeycloakIntegrationException("Google sign in is temporarily unavailable", ex);
+        }
+    }
+
     /** Exchange a valid refresh token for a rotated Keycloak token pair. */
     public KeycloakTokenResponse refreshUserTokens(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) {
@@ -355,7 +414,7 @@ public class KeycloakAuthService {
         }
 
         try {
-            Jwt jwt = jwtDecoder.decode(accessToken);
+            Jwt jwt = decodeValidatedToken(accessToken);
             String subject = jwt.getSubject();
             String issuer = jwt.getIssuer() == null ? null : jwt.getIssuer().toString();
             if (issuer == null || issuer.isBlank() || subject == null || subject.isBlank()) {
@@ -367,6 +426,25 @@ public class KeycloakAuthService {
                     properties.getRealm());
             throw new BadCredentialsException("Invalid email or password");
         }
+    }
+
+    public Jwt decodeValidatedAccessToken(String accessToken) {
+        try {
+            return decodeValidatedToken(accessToken);
+        } catch (JwtException | IllegalArgumentException ex) {
+            log.warn("Keycloak access-token validation failed: category=jwt_validation_failed realm={}",
+                    properties.getRealm());
+            throw new BadCredentialsException("Google sign in could not be completed");
+        }
+    }
+
+    private Jwt decodeValidatedToken(String token) {
+        Jwt jwt = jwtDecoder.decode(token);
+        String issuer = jwt.getIssuer() == null ? null : jwt.getIssuer().toString();
+        if (issuer == null || issuer.isBlank() || jwt.getSubject() == null || jwt.getSubject().isBlank()) {
+            throw new BadCredentialsException("Google sign in could not be completed");
+        }
+        return jwt;
     }
 
     /** Request a Keycloak verification email after the local profile is committed. */

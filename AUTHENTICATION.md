@@ -120,20 +120,25 @@ which the API correctly rejects. Keep audience validation enabled; the exact
 Admin Console setup is in [the Keycloak email verification guide](./docs/keycloak-email-verification.md).
 The client secret stays on the backend and must never be exposed to React.
 
-This repository contains the backend only; React integration is described above
-but no frontend source is present to modify.
-
 ## Google social login
 
-Google authentication is implemented only as a Keycloak identity provider. The
-frontend redirects to Keycloak, Keycloak authenticates and links the Google
-identity, and the frontend sends the resulting Keycloak access token to Spring
-Boot. Spring Boot never receives or validates Google access tokens.
+Google authentication is brokered by Keycloak. The frontend starts an
+Authorization Code flow with PKCE and `kc_idp_hint=google`, then sends the
+one-time code, verifier, and nonce to `POST /api/auth/google/exchange`. The
+backend exchanges the code using the confidential `delivflow-backend` client,
+validates the access and ID tokens, and verifies the OIDC nonce. Only the
+access token is returned to the frontend; the refresh token remains in the
+existing HttpOnly cookie. Google tokens and client secrets are never exposed
+to the frontend.
 
-Configure a Google identity provider in the same Keycloak realm, exact HTTPS
-callback/redirect URIs, and email as a required claim. Account linking must
-require an existing Keycloak account or an explicitly approved first-broker
-flow; DelivFlow does not merge users solely by matching email.
+Configure Standard Flow, the exact frontend callback URI
+(`http://localhost:5173/auth/google/callback` by default), and PKCE S256 on the
+confidential backend client. Set `KEYCLOAK_GOOGLE_LOGIN_REDIRECT_URI` to the
+same URI in deployments. Configure a Google identity provider in the same
+realm with alias `google`, email as a required claim, and the appropriate
+Google callback URI. Account linking must require an existing Keycloak account
+or an explicitly approved first-broker flow; DelivFlow does not merge users
+solely by matching email.
 
 ## Profile migration
 

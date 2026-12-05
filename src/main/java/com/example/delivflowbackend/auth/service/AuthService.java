@@ -3,6 +3,7 @@ package com.example.delivflowbackend.auth.service;
 import com.example.delivflowbackend.auth.dto.AuthResponse;
 import com.example.delivflowbackend.auth.dto.AuthTokenResponse;
 import com.example.delivflowbackend.auth.dto.ForgotPasswordRequest;
+import com.example.delivflowbackend.auth.dto.GoogleLoginExchangeRequest;
 import com.example.delivflowbackend.auth.dto.KeycloakTokenResponse;
 import com.example.delivflowbackend.auth.dto.LoginRequest;
 import com.example.delivflowbackend.auth.dto.RegisterRequest;
@@ -11,6 +12,7 @@ import com.example.delivflowbackend.auth.dto.UserResponse;
 import com.example.delivflowbackend.common.exception.BadCredentialsException;
 import com.example.delivflowbackend.common.exception.KeycloakIntegrationException;
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
+import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.common.util.EmailUtils;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.entity.UserStatus;
@@ -21,6 +23,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -45,6 +48,7 @@ public class AuthService {
     private final IUserRepository userRepository;
     private final RefreshTokenCookieService refreshTokenCookieService;
     private final RateLimiter rateLimiter;
+    private final CurrentUserService currentUserService;
 
     private UserResponse toUserResponse(User user) {
         return UserResponse.builder()
@@ -258,6 +262,7 @@ public class AuthService {
         if (request == null || request.email() == null || request.password() == null) {
             return unauthorized("Invalid email or password");
         }
+
         String email = EmailUtils.normalizeEmail(request.email());
         if (email == null || email.isBlank() || email.length() > 320) {
             return unauthorized("Invalid email or password");
@@ -306,6 +311,35 @@ public class AuthService {
             return unauthorized("Invalid email or password");
         } catch (KeycloakIntegrationException ex) {
             log.error("Keycloak integration error during login");
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(AuthResponse.failure("Authentication is temporarily unavailable"));
+        }
+    }
+
+    @Transactional
+    public ResponseEntity<?> completeGoogleLogin(GoogleLoginExchangeRequest request) {
+        if (request == null) {
+            return unauthorized("Google sign in could not be completed");
+        }
+        try {
+            KeycloakTokenResponse tokens = keycloakAuthService.exchangeGoogleAuthorizationCode(
+                    request.code(), request.codeVerifier(), request.nonce());
+            User user = currentUserService.requireLocalUser(
+                    keycloakAuthService.decodeValidatedAccessToken(tokens.accessToken()));
+            if (user.getStatus() != UserStatus.ACTIVE || !Boolean.TRUE.equals(user.getEmailVerified())) {
+                return unauthorized("Google sign in could not be completed");
+            }
+            user.setLastLoginAt(Instant.now());
+            userRepository.save(user);
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.SET_COOKIE, refreshTokenCookieService.issue(
+                            tokens.refreshToken(), tokens.refreshExpiresIn()).toString())
+                    .body(AuthTokenResponse.success(
+                            "Login successful", tokens.toTokenResponse(), toUserResponse(user)));
+        } catch (BadCredentialsException | AccessDeniedException ex) {
+            return unauthorized("Google sign in could not be completed");
+        } catch (KeycloakIntegrationException ex) {
+            log.error("Keycloak integration error during Google login");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(AuthResponse.failure("Authentication is temporarily unavailable"));
         }

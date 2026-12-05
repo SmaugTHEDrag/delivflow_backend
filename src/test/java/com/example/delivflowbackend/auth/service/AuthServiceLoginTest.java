@@ -2,6 +2,7 @@ package com.example.delivflowbackend.auth.service;
 
 import com.example.delivflowbackend.auth.dto.AuthResponse;
 import com.example.delivflowbackend.auth.dto.AuthTokenResponse;
+import com.example.delivflowbackend.auth.dto.GoogleLoginExchangeRequest;
 import com.example.delivflowbackend.auth.dto.KeycloakTokenResponse;
 import com.example.delivflowbackend.auth.dto.LoginRequest;
 import com.example.delivflowbackend.auth.dto.RegisterRequest;
@@ -9,6 +10,7 @@ import com.example.delivflowbackend.auth.dto.UserResponse;
 import com.example.delivflowbackend.common.exception.BadCredentialsException;
 import com.example.delivflowbackend.common.exception.KeycloakIntegrationException;
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
+import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.entity.UserStatus;
 import com.example.delivflowbackend.user.repository.IUserRepository;
@@ -21,6 +23,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.util.Optional;
 import java.util.List;
@@ -43,13 +46,15 @@ class AuthServiceLoginTest {
     private IUserRepository userRepository;
     @Mock
     private RateLimiter rateLimiter;
+    @Mock
+    private CurrentUserService currentUserService;
 
     private AuthService authService;
 
     @BeforeEach
     void setUp() {
         authService = new AuthService(keycloakAuthService, userRepository,
-                new RefreshTokenCookieService(true, "Lax"), rateLimiter);
+                new RefreshTokenCookieService(true, "Lax"), rateLimiter, currentUserService);
     }
 
     @Test
@@ -77,6 +82,38 @@ class AuthServiceLoginTest {
         assertThat(java.util.Arrays.stream(User.class.getDeclaredFields())
                 .map(java.lang.reflect.Field::getName)).doesNotContain("password");
         verify(keycloakAuthService).sendVerificationEmail(SUBJECT);
+    }
+
+    @Test
+    void googleLoginExchangesCodeIssuesRefreshCookieAndReturnsOnlyAccessToken() {
+        User user = activeUser();
+        Jwt accessToken = Jwt.withTokenValue("access")
+                .header("alg", "RS256")
+                .issuer(ISSUER)
+                .subject(SUBJECT)
+                .claim("email", user.getEmail())
+                .claim("email_verified", true)
+                .build();
+        when(keycloakAuthService.exchangeGoogleAuthorizationCode("code", "a".repeat(43), "nonce-value"))
+                .thenReturn(new KeycloakTokenResponse(
+                        "access", "refresh-secret", 300L, 1200L, "Bearer", "id-token"));
+        when(keycloakAuthService.decodeValidatedAccessToken("access")).thenReturn(accessToken);
+        when(currentUserService.requireLocalUser(accessToken)).thenReturn(user);
+        when(userRepository.save(user)).thenReturn(user);
+
+        ResponseEntity<?> result = authService.completeGoogleLogin(
+                new GoogleLoginExchangeRequest("code", "a".repeat(43), "nonce-value"));
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE))
+                .contains("DELIVFLOW_REFRESH=refresh-secret")
+                .contains("HttpOnly");
+        assertThat(result.getBody()).isInstanceOf(AuthTokenResponse.class);
+        AuthTokenResponse response = (AuthTokenResponse) result.getBody();
+        assertThat(response.data().accessToken()).isEqualTo("access");
+        assertThat(response.data().user().getEmail()).isEqualTo(user.getEmail());
+        assertThat(response.toString()).doesNotContain("refresh-secret");
+        verify(userRepository).save(user);
     }
 
     @Test
@@ -444,6 +481,6 @@ class AuthServiceLoginTest {
     }
 
     private KeycloakTokenResponse tokens(String access, String refresh) {
-        return new KeycloakTokenResponse(access, refresh, 300L, 1200L, "Bearer");
+        return new KeycloakTokenResponse(access, refresh, 300L, 1200L, "Bearer", null);
     }
 }

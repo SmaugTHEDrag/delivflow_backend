@@ -67,7 +67,8 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.POST,
-                                "/api/auth/register", "/api/auth/login", "/api/auth/refresh", "/api/auth/logout",
+                                "/api/auth/register", "/api/auth/login", "/api/auth/google/exchange",
+                                "/api/auth/refresh", "/api/auth/logout",
                                 "/api/auth/resend-verification")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()

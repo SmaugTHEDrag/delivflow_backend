@@ -92,7 +92,7 @@ class SecurityAuthorizationTest {
     void loginReturnsAccessTokenAndProfileWithoutRefreshTokenInJson() throws Exception {
         ResponseEntity<?> loginResponse = ResponseEntity.ok(
                 AuthTokenResponse.success("Login successful",
-                        new KeycloakTokenResponse("access-value", "refresh-value", 300L, 1800L, "Bearer")
+                        new KeycloakTokenResponse("access-value", "refresh-value", 300L, 1800L, "Bearer", null)
                                 .toTokenResponse(),
                         UserResponse.builder().email("person@example.com").username("person")
                                 .firstName("Person").lastName("User").build()));
@@ -254,7 +254,7 @@ class SecurityAuthorizationTest {
         ResponseEntity<?> refreshResponse = ResponseEntity.ok()
                 .header("Set-Cookie", "DELIVFLOW_REFRESH=new-refresh; Path=/api/auth; HttpOnly; Secure")
                 .body(AuthTokenResponse.success("Token refreshed successfully",
-                        new KeycloakTokenResponse("new-access", "new-refresh", 300L, 1200L, "Bearer")
+                        new KeycloakTokenResponse("new-access", "new-refresh", 300L, 1200L, "Bearer", null)
                                 .toTokenResponse(),
                         null));
         org.mockito.Mockito.doReturn(refreshResponse).when(authService).refresh("old-refresh");

@@ -24,6 +24,7 @@ import org.springframework.web.client.RestClient;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -332,7 +333,8 @@ class KeycloakAuthServiceTest {
     void accessTokenValidationFailureLogsOnlySafeCategoryAndRealm(CapturedOutput output) {
         KeycloakProperties properties = new KeycloakProperties(
                 BASE_URL, REALM, ISSUER, "backend-client", "client-secret", true,
-                "frontend-client", "http://localhost:3000/login", 86400);
+                "frontend-client", "http://localhost:3000/login", 86400,
+                "http://localhost:5173/auth/google/callback");
         KeycloakAuthService service = new KeycloakAuthService(
                 properties,
                 token -> {
@@ -349,6 +351,62 @@ class KeycloakAuthServiceTest {
                 .doesNotContain("secret-access-token");
     }
 
+    @Test
+    void googleAuthorizationCodeExchangeUsesBackendClientPkceAndValidatesNonce() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        JwtDecoder decoder = token -> {
+            if ("access-token".equals(token)) {
+                return org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                        .header("alg", "RS256")
+                        .issuer(ISSUER)
+                        .subject("google-user")
+                        .audience(List.of("backend-client"))
+                        .claim("email_verified", true)
+                        .build();
+            }
+            return org.springframework.security.oauth2.jwt.Jwt.withTokenValue(token)
+                    .header("alg", "RS256")
+                    .issuer(ISSUER)
+                    .subject("google-user")
+                    .audience(List.of("backend-client"))
+                    .claim("nonce", "nonce-value")
+                    .build();
+        };
+        KeycloakProperties properties = new KeycloakProperties(
+                BASE_URL, REALM, ISSUER, "backend-client", "client-secret", true,
+                "frontend-client", "http://localhost:3000/login", 86400,
+                "http://localhost:5173/auth/google/callback");
+        KeycloakAuthService service = new KeycloakAuthService(properties, decoder, builder.build());
+
+        server.expect(requestTo(ADMIN_TOKEN_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(content().string(containsString("grant_type=authorization_code")))
+                .andExpect(content().string(containsString("client_id=backend-client")))
+                .andExpect(content().string(containsString("client_secret=client-secret")))
+                .andExpect(content().string(containsString("code=authorization-code")))
+                .andExpect(content().string(containsString("code_verifier=" + "a".repeat(43))))
+                .andExpect(content().string(containsString(
+                        "redirect_uri=http%3A%2F%2Flocalhost%3A5173%2Fauth%2Fgoogle%2Fcallback")))
+                .andRespond(MockRestResponseCreators.withSuccess("""
+                        {
+                          "access_token":"access-token",
+                          "refresh_token":"refresh-token",
+                          "expires_in":300,
+                          "refresh_expires_in":1800,
+                          "token_type":"Bearer",
+                          "id_token":"id-token"
+                        }
+                        """, MediaType.APPLICATION_JSON));
+
+        KeycloakTokenResponse response = service.exchangeGoogleAuthorizationCode(
+                "authorization-code", "a".repeat(43), "nonce-value");
+
+        assertThat(response.accessToken()).isEqualTo("access-token");
+        assertThat(response.refreshToken()).isEqualTo("refresh-token");
+        server.verify();
+    }
+
     private KeycloakAuthService service(RestClient restClient) {
         return service(restClient, true);
     }
@@ -363,7 +421,8 @@ class KeycloakAuthServiceTest {
             String backendClientSecret) {
         KeycloakProperties properties = new KeycloakProperties(
                 BASE_URL, REALM, ISSUER, "backend-client", backendClientSecret, directAccessGrantEnabled,
-                "frontend-client", "http://localhost:3000/login", 86400);
+                "frontend-client", "http://localhost:3000/login", 86400,
+                "http://localhost:5173/auth/google/callback");
         return new KeycloakAuthService(properties, token -> {
             throw new UnsupportedOperationException("JWT decoding is not used by these tests");
         }, restClient);
