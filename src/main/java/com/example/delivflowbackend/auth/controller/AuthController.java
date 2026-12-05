@@ -2,6 +2,7 @@ package com.example.delivflowbackend.auth.controller;
 
 import com.example.delivflowbackend.auth.dto.CsrfTokenResponse;
 import com.example.delivflowbackend.auth.dto.AuthResponse;
+import com.example.delivflowbackend.auth.dto.GoogleLoginExchangeRequest;
 import com.example.delivflowbackend.auth.dto.LoginRequest;
 import com.example.delivflowbackend.auth.dto.RegisterRequest;
 import com.example.delivflowbackend.auth.dto.UserResponse;
@@ -71,6 +72,12 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<?> login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
+    }
+
+    @Operation(summary = "Complete Google login using a Keycloak authorization code")
+    @PostMapping("/google/exchange")
+    public ResponseEntity<?> completeGoogleLogin(@Valid @RequestBody GoogleLoginExchangeRequest request) {
+        return authService.completeGoogleLogin(request);
     }
 
     @Operation(summary = "Exchange the refresh-token cookie for a new access token")

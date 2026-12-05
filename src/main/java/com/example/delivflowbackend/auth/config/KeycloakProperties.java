@@ -25,6 +25,7 @@ public class KeycloakProperties {
     private final String emailVerificationClientId;
     private final String emailVerificationRedirectUri;
     private final int emailVerificationLifespanSeconds;
+    private final String googleLoginRedirectUri;
 
     public KeycloakProperties(
             @Value("${app.keycloak.base-url}") String baseUrl,
@@ -35,7 +36,8 @@ public class KeycloakProperties {
             @Value("${app.keycloak.direct-access-grant.enabled:true}") boolean directAccessGrantEnabled,
             @Value("${app.keycloak.email-verification.client-id}") String emailVerificationClientId,
             @Value("${app.keycloak.email-verification.redirect-uri}") String emailVerificationRedirectUri,
-            @Value("${app.keycloak.email-verification.lifespan-seconds}") int emailVerificationLifespanSeconds) {
+            @Value("${app.keycloak.email-verification.lifespan-seconds}") int emailVerificationLifespanSeconds,
+            @Value("${app.keycloak.google-login.redirect-uri}") String googleLoginRedirectUri) {
         this.baseUrl = baseUrl;
         this.realm = realm;
         this.issuerUri = issuerUri;
@@ -45,6 +47,7 @@ public class KeycloakProperties {
         this.emailVerificationClientId = emailVerificationClientId;
         this.emailVerificationRedirectUri = emailVerificationRedirectUri;
         this.emailVerificationLifespanSeconds = emailVerificationLifespanSeconds;
+        this.googleLoginRedirectUri = googleLoginRedirectUri;
     }
 
     /** Token endpoint, e.g. http://localhost:8180/realms/delivflow/protocol/openid-connect/token */
@@ -55,6 +58,10 @@ public class KeycloakProperties {
     /** Keycloak OIDC logout endpoint used to revoke the refresh-token session. */
     public String getLogoutEndpoint() {
         return baseUrl + "/realms/" + realm + "/protocol/openid-connect/logout";
+    }
+
+    public String getGoogleLoginRedirectUri() {
+        return googleLoginRedirectUri;
     }
 
     /** Admin REST root, e.g. http://localhost:8180/admin/realms */

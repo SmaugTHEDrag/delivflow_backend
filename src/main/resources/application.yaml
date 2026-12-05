@@ -40,6 +40,8 @@ app:
       redirect-uri: ${KEYCLOAK_EMAIL_VERIFICATION_REDIRECT_URI:http://localhost:3000/login}
       lifespan-seconds: ${KEYCLOAK_EMAIL_VERIFICATION_LIFESPAN_SECONDS:86400}
       reconciliation-interval-ms: ${KEYCLOAK_EMAIL_VERIFICATION_RECONCILIATION_INTERVAL_MS:300000}
+    google-login:
+      redirect-uri: ${KEYCLOAK_GOOGLE_LOGIN_REDIRECT_URI:http://localhost:5173/auth/google/callback}
   auth:
     refresh-cookie:
       secure: ${AUTH_REFRESH_COOKIE_SECURE:true}
