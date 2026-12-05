@@ -246,6 +246,17 @@ class KeycloakAuthServiceTest {
     }
 
     @Test
+    void logoutWithoutRefreshTokenDoesNotCallKeycloak() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakAuthService service = service(builder.build(), true);
+
+        service.logoutUser(null);
+
+        server.verify();
+    }
+
+    @Test
     void missingBackendClientSecretFailsWithConfigurationErrorBeforeCallingKeycloak() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();

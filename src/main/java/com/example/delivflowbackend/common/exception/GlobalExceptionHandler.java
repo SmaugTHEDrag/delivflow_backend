@@ -30,6 +30,13 @@ public class GlobalExceptionHandler {
                 .body(Map.of("message", ex.getMessage()));
     }
 
+    @ExceptionHandler(ConflictException.class)
+    public ResponseEntity<?> handleConflict(ConflictException ex) {
+        return ResponseEntity
+                .status(HttpStatus.CONFLICT)
+                .body(Map.of("message", ex.getMessage()));
+    }
+
     @ExceptionHandler(KeycloakIntegrationException.class)
     public ResponseEntity<?> handleKeycloakIntegrationFailure(KeycloakIntegrationException ex) {
         return ResponseEntity
