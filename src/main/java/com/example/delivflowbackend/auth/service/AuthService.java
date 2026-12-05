@@ -347,7 +347,7 @@ public class AuthService {
 
     public ResponseEntity<?> refresh(String refreshToken) {
         if (refreshToken == null || refreshToken.isBlank()) {
-            return unauthorized("Invalid or expired refresh token");
+            return invalidRefreshToken();
         }
         try {
             KeycloakTokenResponse tokens = keycloakAuthService.refreshUserTokens(refreshToken);
@@ -357,7 +357,7 @@ public class AuthService {
             if (user == null || user.getStatus() != UserStatus.ACTIVE
                     || !Boolean.TRUE.equals(user.getEmailVerified())
                     || !Boolean.TRUE.equals(identity.emailVerified())) {
-                return unauthorized("Invalid or expired refresh token");
+                return invalidRefreshToken();
             }
             String nextRefreshToken = tokens.refreshToken() == null || tokens.refreshToken().isBlank()
                     ? refreshToken : tokens.refreshToken();
@@ -367,7 +367,7 @@ public class AuthService {
                     .body(AuthTokenResponse.success(
                             "Token refreshed successfully", tokens.toTokenResponse(), null));
         } catch (BadCredentialsException ex) {
-            return unauthorized("Invalid or expired refresh token");
+            return invalidRefreshToken();
         } catch (KeycloakIntegrationException ex) {
             log.error("Keycloak integration error during token refresh");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
@@ -405,5 +405,11 @@ public class AuthService {
 
     private ResponseEntity<?> unauthorized(String message) {
         return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(AuthResponse.failure(message));
+    }
+
+    private ResponseEntity<?> invalidRefreshToken() {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                .header(HttpHeaders.SET_COOKIE, refreshTokenCookieService.clear().toString())
+                .body(AuthResponse.failure("Invalid or expired refresh token"));
     }
 }

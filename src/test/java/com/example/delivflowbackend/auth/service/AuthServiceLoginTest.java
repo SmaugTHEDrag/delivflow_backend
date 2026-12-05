@@ -441,7 +441,33 @@ class AuthServiceLoginTest {
         when(keycloakAuthService.refreshUserTokens("expired"))
                 .thenThrow(new BadCredentialsException("expired"));
 
-        assertThat(authService.refresh("expired").getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        ResponseEntity<?> result = authService.refresh("expired");
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE))
+                .contains("DELIVFLOW_REFRESH=", "Path=/api/auth", "Max-Age=0",
+                        "HttpOnly", "Secure", "SameSite=Lax");
+    }
+
+    @Test
+    void missingRefreshCookieReturnsUnauthorizedAndExpiresTheCookie() {
+        ResponseEntity<?> result = authService.refresh(null);
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE))
+                .contains("DELIVFLOW_REFRESH=", "Path=/api/auth", "Max-Age=0", "HttpOnly");
+        verifyNoInteractions(keycloakAuthService);
+    }
+
+    @Test
+    void temporaryRefreshFailureDoesNotExpireTheCookie() {
+        when(keycloakAuthService.refreshUserTokens("temporarily-unavailable"))
+                .thenThrow(new KeycloakIntegrationException("temporary failure"));
+
+        ResponseEntity<?> result = authService.refresh("temporarily-unavailable");
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).isNull();
     }
 
     @Test
@@ -453,6 +479,17 @@ class AuthServiceLoginTest {
                 .contains("Max-Age=0", "HttpOnly", "Secure")
                 .contains("DELIVFLOW_REFRESH=");
         verify(keycloakAuthService).logoutUser("current-refresh");
+    }
+
+    @Test
+    void logoutWithoutRefreshCookieStillClearsCookieWithoutReturningUnauthorized() {
+        ResponseEntity<?> result = authService.logout(null);
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE))
+                .contains("Max-Age=0", "HttpOnly", "Secure")
+                .contains("DELIVFLOW_REFRESH=");
+        verify(keycloakAuthService).logoutUser(null);
     }
 
     private RegisterRequest registerRequest() {

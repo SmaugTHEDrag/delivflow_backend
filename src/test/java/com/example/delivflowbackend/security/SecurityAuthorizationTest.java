@@ -90,8 +90,10 @@ class SecurityAuthorizationTest {
 
     @Test
     void loginReturnsAccessTokenAndProfileWithoutRefreshTokenInJson() throws Exception {
-        ResponseEntity<?> loginResponse = ResponseEntity.ok(
-                AuthTokenResponse.success("Login successful",
+        ResponseEntity<?> loginResponse = ResponseEntity.ok()
+                .header("Set-Cookie",
+                        "DELIVFLOW_REFRESH=refresh-value; Path=/api/auth; Max-Age=1800; HttpOnly; Secure; SameSite=Lax")
+                .body(AuthTokenResponse.success("Login successful",
                         new KeycloakTokenResponse("access-value", "refresh-value", 300L, 1800L, "Bearer", null)
                                 .toTokenResponse(),
                         UserResponse.builder().email("person@example.com").username("person")
@@ -106,7 +108,15 @@ class SecurityAuthorizationTest {
                 .andExpect(jsonPath("$.data.tokenType").value("Bearer"))
                 .andExpect(jsonPath("$.data.expiresIn").value(300))
                 .andExpect(jsonPath("$.data.user.email").value("person@example.com"))
-                .andExpect(jsonPath("$.data.refreshToken").doesNotExist());
+                .andExpect(jsonPath("$.data.refreshToken").doesNotExist())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Set-Cookie", org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("DELIVFLOW_REFRESH=refresh-value"),
+                                org.hamcrest.Matchers.containsString("Path=/api/auth"),
+                                org.hamcrest.Matchers.containsString("Max-Age=1800"),
+                                org.hamcrest.Matchers.containsString("HttpOnly"),
+                                org.hamcrest.Matchers.containsString("Secure"),
+                                org.hamcrest.Matchers.containsString("SameSite=Lax"))));
     }
 
     @Test
@@ -252,7 +262,8 @@ class SecurityAuthorizationTest {
     @Test
     void refreshReadsHttpOnlyCookieAndReturnsRotatedCookieWithCsrf() throws Exception {
         ResponseEntity<?> refreshResponse = ResponseEntity.ok()
-                .header("Set-Cookie", "DELIVFLOW_REFRESH=new-refresh; Path=/api/auth; HttpOnly; Secure")
+                .header("Set-Cookie",
+                        "DELIVFLOW_REFRESH=new-refresh; Path=/api/auth; Max-Age=1200; HttpOnly; Secure; SameSite=Lax")
                 .body(AuthTokenResponse.success("Token refreshed successfully",
                         new KeycloakTokenResponse("new-access", "new-refresh", 300L, 1200L, "Bearer", null)
                                 .toTokenResponse(),
@@ -264,8 +275,40 @@ class SecurityAuthorizationTest {
                 .with(csrf().asHeader()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.accessToken").value("new-access"))
-                .andExpect(jsonPath("$.data.refreshToken").doesNotExist());
+                .andExpect(jsonPath("$.data.refreshToken").doesNotExist())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Set-Cookie", org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("DELIVFLOW_REFRESH=new-refresh"),
+                                org.hamcrest.Matchers.containsString("Path=/api/auth"),
+                                org.hamcrest.Matchers.containsString("Max-Age=1200"),
+                                org.hamcrest.Matchers.containsString("HttpOnly"),
+                                org.hamcrest.Matchers.containsString("Secure"),
+                                org.hamcrest.Matchers.containsString("SameSite=Lax"))));
         org.mockito.Mockito.verify(authService).refresh("old-refresh");
+    }
+
+    @Test
+    void logoutReadsRefreshCookieAndExpiresItWithMatchingPath() throws Exception {
+        ResponseEntity<?> logoutResponse = ResponseEntity.ok()
+                .header("Set-Cookie",
+                        "DELIVFLOW_REFRESH=; Path=/api/auth; Max-Age=0; HttpOnly; Secure; SameSite=Lax")
+                .body(com.example.delivflowbackend.auth.dto.AuthResponse.success("Logout successful", null));
+        org.mockito.Mockito.doReturn(logoutResponse).when(authService).logout("old-refresh");
+
+        mockMvc.perform(post("/api/auth/logout")
+                        .cookie(new jakarta.servlet.http.Cookie("DELIVFLOW_REFRESH", "old-refresh"))
+                        .with(csrf().asHeader()))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Set-Cookie", org.hamcrest.Matchers.allOf(
+                                org.hamcrest.Matchers.containsString("DELIVFLOW_REFRESH="),
+                                org.hamcrest.Matchers.containsString("Path=/api/auth"),
+                                org.hamcrest.Matchers.containsString("Max-Age=0"),
+                                org.hamcrest.Matchers.containsString("HttpOnly"),
+                                org.hamcrest.Matchers.containsString("Secure"),
+                                org.hamcrest.Matchers.containsString("SameSite=Lax"))));
+
+        org.mockito.Mockito.verify(authService).logout("old-refresh");
     }
 
     @Test
