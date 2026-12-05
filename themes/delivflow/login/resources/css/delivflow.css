@@ -1,0 +1,106 @@
+.login-pf body {
+    background: #f1f5f9;
+    color: #1e293b;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.pf-v5-c-login__container {
+    max-width: 32rem;
+}
+
+.pf-v5-c-login__main {
+    overflow: hidden;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background: #ffffff;
+    box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+.pf-v5-c-login__main-header {
+    border-top-color: #2563eb;
+}
+
+#kc-header-wrapper {
+    color: #0f172a;
+    font-size: 1.25rem;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+}
+
+#kc-page-title {
+    color: #0f172a;
+}
+
+.pf-v5-c-login__main-body .instruction {
+    color: #475569;
+    line-height: 1.6;
+}
+
+#kc-verify-email-form .pf-v5-c-button:not(.pf-m-secondary) {
+    border-color: #2563eb;
+    background: #2563eb;
+    color: #ffffff;
+}
+
+#kc-verify-email-form .pf-v5-c-button:not(.pf-m-secondary):hover {
+    border-color: #1d4ed8;
+    background: #1d4ed8;
+}
+
+.delivflow-info-message {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1rem;
+    text-align: center;
+}
+
+.delivflow-info-message .instruction {
+    margin: 0;
+}
+
+.delivflow-info-message .delivflow-primary-action {
+    display: inline-flex;
+    justify-content: center;
+    min-width: 10rem;
+    border-color: #2563eb;
+    background: #2563eb;
+    color: #ffffff;
+    text-decoration: none;
+}
+
+.delivflow-info-message .delivflow-primary-action:hover {
+    border-color: #1d4ed8;
+    background: #1d4ed8;
+}
+
+.delivflow-success-icon {
+    display: grid;
+    width: 3.5rem;
+    height: 3.5rem;
+    place-items: center;
+    border-radius: 50%;
+    background: #dcfce7;
+    color: #15803d;
+}
+
+.delivflow-success-icon svg {
+    width: 1.75rem;
+    height: 1.75rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 2;
+}
+
+@media (max-width: 480px) {
+    .pf-v5-c-login__main {
+        margin: 0 1rem;
+        border-radius: 10px;
+    }
+
+    .delivflow-info-message {
+        gap: 0.875rem;
+    }
+}

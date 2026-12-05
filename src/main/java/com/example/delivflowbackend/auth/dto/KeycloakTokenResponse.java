@@ -13,7 +13,8 @@ public record KeycloakTokenResponse(
         @JsonProperty("refresh_token") String refreshToken,
         @JsonProperty("expires_in") Long expiresIn,
         @JsonProperty("refresh_expires_in") Long refreshExpiresIn,
-        @JsonProperty("token_type") String tokenType) {
+        @JsonProperty("token_type") String tokenType,
+        @JsonProperty("id_token") String idToken) {
 
     /** Public (camelCase) view handed to the frontends. */
     public TokenResponse toTokenResponse() {
