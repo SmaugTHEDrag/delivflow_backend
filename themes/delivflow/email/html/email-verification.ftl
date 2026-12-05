@@ -27,7 +27,7 @@
                                 </a>
                             </div>
                             <p style="color: #64748b; font-size: 13px; line-height: 1.5; margin-bottom: 0;">
-                                This link expires in <strong>${linkExpiration} hours</strong>. If you did not create this account, you can ignore this email.
+                                This link expires in <strong>${linkExpirationFormatter(linkExpiration)}</strong>. If you did not create this account, you can ignore this email.
                             </p>
                         </td>
                     </tr>
