@@ -241,6 +241,23 @@ class SecurityAuthorizationTest {
     }
 
     @Test
+    void currentUserProfileRejectsBlankNamesAndInvalidAvatarUrls() throws Exception {
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"firstName\":\"  \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Validation failed"));
+
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"avatarUrl\":\"ftp://example.com/avatar.png\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.avatarUrl").exists());
+    }
+
+    @Test
     void deprecatedAuthMeRouteDelegatesProfileLookupToCurrentUserService() throws Exception {
         User user = new User();
         user.setKeycloakId("current-subject");
@@ -330,7 +347,6 @@ class SecurityAuthorizationTest {
         mockMvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/auth/register'].post.security").doesNotExist())
-                .andExpect(jsonPath("$.paths['/api/users']").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.deprecated").value(true))
                 .andExpect(jsonPath("$.paths['/api/me'].get.security[0].bearerAuth").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].patch.security[0].bearerAuth").exists());

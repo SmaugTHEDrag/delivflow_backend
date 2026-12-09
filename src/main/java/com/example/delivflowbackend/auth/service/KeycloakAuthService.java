@@ -7,8 +7,6 @@ import com.example.delivflowbackend.common.exception.BadCredentialsException;
 import com.example.delivflowbackend.common.exception.KeycloakIntegrationException;
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
 import com.example.delivflowbackend.common.util.EmailUtils;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
@@ -46,13 +44,11 @@ import java.util.Map;
  * Roles are membership-based in DelivFlow (workspace_members.role /
  * project_members.role), so registration does NOT assign any realm role.
  *
- * Keycloak error bodies are logged but NEVER forwarded to clients - the
- * frontends only see the generic messages defined here.
+ * Keycloak error bodies are NEVER forwarded to clients - the frontends only
+ * see the generic messages defined here.
  */
 @Service
 public class KeycloakAuthService {
-
-    private static final Logger log = LoggerFactory.getLogger(KeycloakAuthService.class);
 
     private static final String GRANT_TYPE_CLIENT_CREDENTIALS = "client_credentials";
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
@@ -106,7 +102,6 @@ public class KeycloakAuthService {
         } catch (UserAlreadyExistsException ex) {
             throw ex;
         } catch (RuntimeException ex) {
-            log.error("Keycloak user lookup failed during registration", ex);
             throw new KeycloakIntegrationException("User registration is temporarily unavailable", ex);
         }
 
@@ -136,10 +131,8 @@ public class KeycloakAuthService {
             if (ex.getStatusCode().value() == 409) {
                 throw new UserAlreadyExistsException("User already exists: " + username);
             }
-            log.error("Keycloak user creation failed with status {}", ex.getStatusCode().value());
             throw new KeycloakIntegrationException("User registration is temporarily unavailable");
         } catch (RuntimeException ex) {
-            log.error("Keycloak user creation failed: {}", ex.getMessage());
             throw new KeycloakIntegrationException("User registration is temporarily unavailable", ex);
         }
 
@@ -148,13 +141,11 @@ public class KeycloakAuthService {
             try {
                 userId = findUserId(adminToken, username);
             } catch (RuntimeException ex) {
-                log.error("Keycloak user was created but its ID could not be retrieved", ex);
                 throw new KeycloakIntegrationException(
                         "The created Keycloak user ID could not be retrieved", ex);
             }
         }
         if (userId == null || userId.isBlank()) {
-            log.error("Keycloak user was created but the Admin API did not return its ID");
             throw new KeycloakIntegrationException("The created Keycloak user ID could not be retrieved");
         }
 
@@ -204,8 +195,6 @@ public class KeycloakAuthService {
         } catch (RestClientResponseException ex) {
             KeycloakErrorResponse error = parseKeycloakError(ex);
             String description = sanitizeErrorDescription(error.description(), username);
-            log.warn("Keycloak password grant rejected: category=oauth_rejected status={} error={} realm={}",
-                    ex.getStatusCode().value(), safeOAuthErrorCode(error.error()), properties.getRealm());
 
             if (ex.getStatusCode().is4xxClientError()) {
                 if ("invalid_grant".equals(error.error())) {
@@ -230,7 +219,6 @@ public class KeycloakAuthService {
             }
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable");
         } catch (RuntimeException ex) {
-            log.error("Keycloak password grant failed");
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable", ex);
         }
     }
@@ -276,19 +264,13 @@ public class KeycloakAuthService {
             }
             return response;
         } catch (RestClientResponseException ex) {
-            log.warn("Keycloak authorization-code exchange rejected: category=oauth_rejected status={} realm={}",
-                    ex.getStatusCode().value(), properties.getRealm());
             if (ex.getStatusCode().is4xxClientError()) {
                 throw new BadCredentialsException("Google sign in could not be completed");
             }
             throw new KeycloakIntegrationException("Google sign in is temporarily unavailable");
         } catch (JwtException | IllegalArgumentException ex) {
-            log.warn("Keycloak social login token validation failed: category=jwt_validation_failed realm={}",
-                    properties.getRealm());
             throw new BadCredentialsException("Google sign in could not be completed");
         } catch (RestClientException ex) {
-            log.error("Keycloak authorization-code exchange failed: category=oauth_unavailable realm={}",
-                    properties.getRealm());
             throw new KeycloakIntegrationException("Google sign in is temporarily unavailable", ex);
         }
     }
@@ -319,17 +301,12 @@ public class KeycloakAuthService {
         } catch (RestClientResponseException ex) {
             KeycloakErrorResponse error = parseKeycloakError(ex);
             if (ex.getStatusCode().is4xxClientError() && "invalid_grant".equals(error.error())) {
-                log.warn("Keycloak refresh grant rejected: category=oauth_rejected status={} error={} realm={}",
-                        ex.getStatusCode().value(), safeOAuthErrorCode(error.error()), properties.getRealm());
                 throw new BadCredentialsException("Invalid or expired refresh token");
             }
-            log.warn("Keycloak token refresh failed: category=oauth_rejected status={} error={} realm={}",
-                    ex.getStatusCode().value(), safeOAuthErrorCode(error.error()), properties.getRealm());
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable");
         } catch (BadCredentialsException | KeycloakIntegrationException ex) {
             throw ex;
         } catch (RuntimeException ex) {
-            log.warn("Keycloak token refresh failed");
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable", ex);
         }
     }
@@ -353,7 +330,6 @@ public class KeycloakAuthService {
                     .toBodilessEntity();
         } catch (RestClientResponseException ex) {
             if (ex.getStatusCode().value() == 400) {
-                log.info("Keycloak refresh session was already invalidated");
                 return;
             }
             throw new KeycloakIntegrationException("Keycloak logout is temporarily unavailable", ex);
@@ -422,8 +398,6 @@ public class KeycloakAuthService {
             }
             return new AuthenticatedIdentity(issuer, subject, jwt.getClaimAsBoolean("email_verified"));
         } catch (JwtException | IllegalArgumentException ex) {
-            log.warn("Keycloak access-token validation failed: category=jwt_validation_failed realm={}",
-                    properties.getRealm());
             throw new BadCredentialsException("Invalid email or password");
         }
     }
@@ -432,8 +406,6 @@ public class KeycloakAuthService {
         try {
             return decodeValidatedToken(accessToken);
         } catch (JwtException | IllegalArgumentException ex) {
-            log.warn("Keycloak access-token validation failed: category=jwt_validation_failed realm={}",
-                    properties.getRealm());
             throw new BadCredentialsException("Google sign in could not be completed");
         }
     }
@@ -466,11 +438,8 @@ public class KeycloakAuthService {
                     .retrieve()
                     .toBodilessEntity();
         } catch (RestClientResponseException ex) {
-            log.warn("Keycloak verification email request failed with status {} for user {}",
-                    ex.getStatusCode().value(), userId);
             throw new KeycloakIntegrationException("Verification email could not be sent", ex);
         } catch (RuntimeException ex) {
-            log.warn("Keycloak verification email request failed for user {}", userId, ex);
             throw new KeycloakIntegrationException("Verification email could not be sent", ex);
         }
     }
@@ -492,7 +461,6 @@ public class KeycloakAuthService {
         } catch (KeycloakIntegrationException ex) {
             throw ex;
         } catch (RuntimeException ex) {
-            log.warn("Keycloak verification state lookup failed for user {}", userId, ex);
             throw new KeycloakIntegrationException("Keycloak verification state could not be retrieved", ex);
         }
     }
@@ -530,10 +498,8 @@ public class KeycloakAuthService {
             }
             return response.accessToken();
         } catch (RestClientResponseException ex) {
-            log.error("Keycloak admin token request failed with status {}", ex.getStatusCode().value());
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable");
         } catch (RuntimeException ex) {
-            log.error("Keycloak admin token request failed");
             throw new KeycloakIntegrationException("Authentication is temporarily unavailable", ex);
         }
     }

@@ -59,6 +59,14 @@ public class CurrentUserController {
                 || hasNonStringValue(fields, "avatarUrl")) {
             return ResponseEntity.badRequest().body(Map.of("message", "Profile fields must be strings or null"));
         }
+        if (isBlankWhenProvided(fields, "firstName")
+                || isBlankWhenProvided(fields, "lastName")) {
+            return ResponseEntity.badRequest().body(Map.of(
+                    "message", "Validation failed",
+                    "errors", Map.of(
+                            "firstName", "First name must not be blank",
+                            "lastName", "Last name must not be blank")));
+        }
 
         UpdateMyProfileRequest request = new UpdateMyProfileRequest(
                 stringValue(fields, "firstName"),
@@ -86,6 +94,12 @@ public class CurrentUserController {
 
     private String stringValue(Map<String, Object> fields, String name) {
         return (String) fields.get(name);
+    }
+
+    private boolean isBlankWhenProvided(Map<String, Object> fields, String name) {
+        return fields.containsKey(name)
+                && fields.get(name) instanceof String value
+                && value.trim().isEmpty();
     }
 
     private UserInfoDto toProfile(User user) {

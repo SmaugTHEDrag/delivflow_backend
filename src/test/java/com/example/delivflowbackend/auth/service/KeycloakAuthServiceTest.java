@@ -7,9 +7,6 @@ import com.example.delivflowbackend.common.exception.BadCredentialsException;
 import com.example.delivflowbackend.common.exception.KeycloakIntegrationException;
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.extension.ExtendWith;
-import org.springframework.boot.test.system.CapturedOutput;
-import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -33,7 +30,6 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.hamcrest.Matchers.containsString;
 
-@ExtendWith(OutputCaptureExtension.class)
 class KeycloakAuthServiceTest {
 
     private static final String BASE_URL = "http://keycloak";
@@ -270,7 +266,7 @@ class KeycloakAuthServiceTest {
     }
 
     @Test
-    void invalidCredentialsAreLoggedAsInvalidGrantNotAsClientConfigurationFailure(CapturedOutput output) {
+    void invalidCredentialsAreNotMisreportedAsClientConfigurationFailure() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         KeycloakAuthService service = service(builder.build(), true);
@@ -284,17 +280,11 @@ class KeycloakAuthServiceTest {
         assertThatThrownBy(() -> service.authenticateUserPassword("alice@example.com", "wrong"))
                 .isInstanceOf(BadCredentialsException.class)
                 .hasMessage("Invalid email or password");
-        assertThat(output.getAll())
-                .contains("status=400")
-                .contains("error=invalid_grant")
-                .contains("category=oauth_rejected")
-                .contains("realm=delivflow")
-                .doesNotContain("Invalid user credentials");
         server.verify();
     }
 
     @Test
-    void invalidClientIsNotMisreportedAsInvalidUserCredentials(CapturedOutput output) {
+    void invalidClientIsNotMisreportedAsInvalidUserCredentials() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         KeycloakAuthService service = service(builder.build(), true);
@@ -308,17 +298,11 @@ class KeycloakAuthServiceTest {
         assertThatThrownBy(() -> service.authenticateUserPassword("alice@example.com", "password"))
                 .isInstanceOf(KeycloakIntegrationException.class)
                 .hasMessageContaining("error=invalid_client");
-        assertThat(output.getAll())
-                .contains("status=401")
-                .contains("error=invalid_client")
-                .contains("realm=delivflow")
-                .doesNotContain("Client authentication failed")
-                .doesNotContain("Invalid email or password");
         server.verify();
     }
 
     @Test
-    void requiredActionIsDistinguishedFromWrongPasswordAndSensitiveTextIsRedacted(CapturedOutput output) {
+    void requiredActionIsDistinguishedFromWrongPasswordAndSensitiveTextIsRedacted() {
         RestClient.Builder builder = RestClient.builder();
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         KeycloakAuthService service = service(builder.build(), true);
@@ -332,16 +316,11 @@ class KeycloakAuthServiceTest {
         assertThatThrownBy(() -> service.authenticateUserPassword("alice@example.com", "password"))
                 .isInstanceOf(BadCredentialsException.class)
                 .hasMessageContaining("outstanding required actions");
-        assertThat(output.getAll())
-                .contains("error=invalid_grant")
-                .contains("category=oauth_rejected")
-                .doesNotContain("secret-value")
-                .doesNotContain("alice@example.com");
         server.verify();
     }
 
     @Test
-    void accessTokenValidationFailureLogsOnlySafeCategoryAndRealm(CapturedOutput output) {
+    void accessTokenValidationFailureDoesNotExposeSensitiveDetails() {
         KeycloakProperties properties = new KeycloakProperties(
                 BASE_URL, REALM, ISSUER, "backend-client", "client-secret", true,
                 "frontend-client", "http://localhost:3000/login", 86400,
@@ -354,12 +333,10 @@ class KeycloakAuthServiceTest {
                 RestClient.builder().build());
 
         assertThatThrownBy(() -> service.getIdentityFromAccessToken("secret-access-token"))
-                .isInstanceOf(BadCredentialsException.class);
-        assertThat(output.getAll())
-                .contains("category=jwt_validation_failed")
-                .contains("realm=delivflow")
-                .doesNotContain("sensitive validation detail")
-                .doesNotContain("secret-access-token");
+                .isInstanceOf(BadCredentialsException.class)
+                .hasMessage("Invalid email or password")
+                .hasMessageNotContaining("sensitive validation detail")
+                .hasMessageNotContaining("secret-access-token");
     }
 
     @Test
