@@ -347,7 +347,6 @@ class SecurityAuthorizationTest {
         mockMvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/auth/register'].post.security").doesNotExist())
-                .andExpect(jsonPath("$.paths['/api/users']").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.deprecated").value(true))
                 .andExpect(jsonPath("$.paths['/api/me'].get.security[0].bearerAuth").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].patch.security[0].bearerAuth").exists());

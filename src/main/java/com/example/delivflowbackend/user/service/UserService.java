@@ -68,15 +68,11 @@ public class UserService implements IUserService {
         User existingUser = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
 
+        userMapper.updateEntityFromDTO(userRequestDTO, existingUser);
+
         // email is normalized before every save
         if (userRequestDTO.getEmail() != null) {
             existingUser.setEmail(EmailUtils.normalizeEmail(userRequestDTO.getEmail()));
-        }
-        if (userRequestDTO.getDisplayName() != null) {
-            existingUser.setDisplayName(userRequestDTO.getDisplayName());
-        }
-        if (userRequestDTO.getAvatarUrl() != null) {
-            existingUser.setAvatarUrl(userRequestDTO.getAvatarUrl());
         }
         if (userRequestDTO.getStatus() != null) {
             UserStatus newStatus = UserStatus.valueOf(userRequestDTO.getStatus());
