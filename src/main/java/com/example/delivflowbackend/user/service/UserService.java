@@ -16,7 +16,6 @@ import com.example.delivflowbackend.user.specification.UserSpecification;
 import com.example.delivflowbackend.common.util.EmailUtils;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -30,7 +29,6 @@ import org.springframework.stereotype.Service;
 @Service
 @Transactional
 @RequiredArgsConstructor
-@Slf4j
 public class UserService implements IUserService {
 
     private final IUserRepository userRepository;
