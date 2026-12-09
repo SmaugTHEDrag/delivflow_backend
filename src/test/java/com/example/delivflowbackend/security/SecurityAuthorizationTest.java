@@ -241,6 +241,23 @@ class SecurityAuthorizationTest {
     }
 
     @Test
+    void currentUserProfileRejectsBlankNamesAndInvalidAvatarUrls() throws Exception {
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"firstName\":\"  \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Validation failed"));
+
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"avatarUrl\":\"ftp://example.com/avatar.png\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.avatarUrl").exists());
+    }
+
+    @Test
     void deprecatedAuthMeRouteDelegatesProfileLookupToCurrentUserService() throws Exception {
         User user = new User();
         user.setKeycloakId("current-subject");

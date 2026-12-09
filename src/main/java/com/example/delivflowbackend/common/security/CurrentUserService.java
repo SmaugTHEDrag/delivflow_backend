@@ -38,13 +38,16 @@ public class CurrentUserService {
     public User updateCurrentUserProfile(String firstName, String lastName, String avatarUrl) {
         User user = getCurrentUser();
         if (firstName != null) {
-            user.setFirstName(firstName.trim());
+            String normalized = firstName.trim();
+            if (!normalized.isEmpty()) user.setFirstName(normalized);
         }
         if (lastName != null) {
-            user.setLastName(lastName.trim());
+            String normalized = lastName.trim();
+            if (!normalized.isEmpty()) user.setLastName(normalized);
         }
         if (avatarUrl != null) {
-            user.setAvatarUrl(avatarUrl);
+            String normalized = avatarUrl.trim();
+            user.setAvatarUrl(normalized.isEmpty() ? null : normalized);
         }
         return userRepository.save(user);
     }
