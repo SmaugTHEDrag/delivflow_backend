@@ -92,6 +92,21 @@ class GoogleLoginPostgresIntegrationTest {
                 .andExpect(jsonPath("$.firstName").value("Google"))
                 .andExpect(jsonPath("$.lastName").value("User"));
 
+        mockMvc.perform(patch("/api/me")
+                        .with(googleJwt(subject, email, "Changed", "Claims"))
+                        .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                        .content("{\"firstName\":\"Profile\",\"lastName\":\"Owner\","
+                                + "\"avatarUrl\":\"https://example.com/avatar.png\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstName").value("Profile"))
+                .andExpect(jsonPath("$.lastName").value("Owner"))
+                .andExpect(jsonPath("$.avatarUrl").value("https://example.com/avatar.png"));
+
+        User updated = userRepository.findByKeycloakId(subject).orElseThrow();
+        assertThat(updated.getFirstName()).isEqualTo("Profile");
+        assertThat(updated.getLastName()).isEqualTo("Owner");
+        assertThat(updated.getAvatarUrl()).isEqualTo("https://example.com/avatar.png");
+
         assertThat(userRepository.findByKeycloakId(subject).orElseThrow().getId())
                 .isEqualTo(persisted.getId());
         assertThat(userRepository.count()).isEqualTo(usersBeforeLogin + 1);
