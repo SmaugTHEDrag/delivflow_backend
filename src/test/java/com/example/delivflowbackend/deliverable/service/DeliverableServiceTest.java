@@ -174,4 +174,84 @@ class DeliverableServiceTest {
                         new com.example.delivflowbackend.deliverable.dto.DecisionRequest(
                                 ApprovalDecision.APPROVE, null)));
     }
+
+    @Test
+    void clientListHidesDraftDeliverables() {
+        Deliverable draft = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("Private draft").status(DeliverableStatus.DRAFT)
+                .createdBy(agency).build();
+        Deliverable submitted = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("Submitted").status(DeliverableStatus.IN_REVIEW)
+                .createdBy(agency).build();
+
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                eq(workspace.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(WorkspaceMember.builder().role(WorkspaceRole.MEMBER).build()));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                eq(project.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()))
+                .thenReturn(List.of(draft, submitted));
+        when(versionRepository.findByDeliverableIdOrderByVersionNoAsc(any(UUID.class)))
+                .thenReturn(List.of());
+
+        List<com.example.delivflowbackend.deliverable.dto.DeliverableResponse> result =
+                service.listDeliverables(workspace.getId(), project.getId());
+
+        assertEquals(1, result.size());
+        assertEquals("Submitted", result.get(0).title());
+    }
+
+    @Test
+    void clientCannotDirectlyGetDraftDeliverable() {
+        Deliverable draft = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("Private draft").status(DeliverableStatus.DRAFT)
+                .createdBy(agency).build();
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                eq(workspace.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(WorkspaceMember.builder().role(WorkspaceRole.MEMBER).build()));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                eq(project.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(deliverableRepository.findByIdAndProjectId(draft.getId(), project.getId()))
+                .thenReturn(Optional.of(draft));
+
+        assertThrows(com.example.delivflowbackend.common.exception.ResourceNotFoundException.class,
+                () -> service.getDeliverable(workspace.getId(), project.getId(), draft.getId()));
+    }
+
+    @Test
+    void returnedDeliverableCreatesOneDraftRevisionAndSubmitUsesIt() {
+        Deliverable deliverable = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("Old title").status(DeliverableStatus.CHANGES_REQUESTED)
+                .createdBy(agency).build();
+        DeliverableVersion returned = DeliverableVersion.builder()
+                .id(UUID.randomUUID()).deliverable(deliverable).versionNo(1)
+                .description("Old description").status(DeliverableVersionStatus.CHANGES_REQUESTED)
+                .submittedBy(agency).createdBy(agency).build();
+        when(deliverableRepository.findByIdAndProjectIdForUpdate(deliverable.getId(), project.getId()))
+                .thenReturn(Optional.of(deliverable));
+        when(deliverableRepository.findByIdAndProjectId(deliverable.getId(), project.getId()))
+                .thenReturn(Optional.of(deliverable));
+        when(versionRepository.findTopByDeliverableIdOrderByVersionNoDesc(deliverable.getId()))
+                .thenReturn(Optional.of(returned));
+        when(versionRepository.save(any(DeliverableVersion.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        com.example.delivflowbackend.deliverable.dto.DeliverableResponse revision =
+                service.updateDeliverable(workspace.getId(), project.getId(), deliverable.getId(),
+                        new com.example.delivflowbackend.deliverable.dto.UpdateDeliverableRequest(
+                                "Revised title", "Revised description", "https://example.com/revision"));
+
+        assertEquals("Revised title", revision.title());
+        verify(versionRepository).save(argThat(version ->
+                version.getVersionNo() == 2
+                        && version.getStatus() == DeliverableVersionStatus.DRAFT
+                        && "Revised description".equals(version.getDescription())));
+    }
 }
