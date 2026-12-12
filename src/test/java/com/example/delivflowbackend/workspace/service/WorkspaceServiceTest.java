@@ -8,6 +8,9 @@ import com.example.delivflowbackend.project.dto.ProjectResponse;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
+import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
+import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
+import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -43,6 +46,9 @@ class WorkspaceServiceTest {
     @Mock private ProjectMemberRepository projectMemberRepository;
     @Mock private IUserRepository userRepository;
     @Mock private CurrentUserService currentUserService;
+    @Mock private DeliverableRepository deliverableRepository;
+    @Mock private ActivityLogRepository activityLogRepository;
+    @Mock private NotificationRepository notificationRepository;
     @InjectMocks private WorkspaceService service;
 
     private User user;
@@ -447,6 +453,55 @@ class WorkspaceServiceTest {
         assertThatThrownBy(() -> service.createWorkspace(
                 new CreateWorkspaceRequest("Acme", "acme")))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void unassignedWorkspaceMemberCannotListProjectMembers() {
+        User member = new User();
+        member.setId(UUID.randomUUID());
+        member.setUsername("member");
+        Project project = projectFor("Private project");
+
+        when(currentUserService.getCurrentUser()).thenReturn(member);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), member.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(WorkspaceMember.builder()
+                        .workspace(workspace).user(member).role(WorkspaceRole.MEMBER)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), member.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.listProjectMembers(workspace.getId(), project.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void assignedProjectClientCanListProjectMembers() {
+        User client = new User();
+        client.setId(UUID.randomUUID());
+        client.setUsername("client");
+        Project project = projectFor("Client project");
+
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), client.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(WorkspaceMember.builder()
+                        .workspace(workspace).user(client).role(WorkspaceRole.MEMBER)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), client.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectMemberRepository.findByIdProjectIdAndStatusOrderByCreatedAtAsc(
+                project.getId(), MembershipStatus.ACTIVE)).thenReturn(List.of());
+
+        assertThat(service.listProjectMembers(workspace.getId(), project.getId())).isEmpty();
     }
 
     private WorkspaceMember ownerMembership() {

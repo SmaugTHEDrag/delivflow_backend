@@ -11,6 +11,14 @@ import com.example.delivflowbackend.project.dto.UpdateProjectMemberRoleRequest;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
+import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
+import com.example.delivflowbackend.deliverable.entity.ActivityLog;
+import com.example.delivflowbackend.deliverable.entity.Notification;
+import com.example.delivflowbackend.deliverable.entity.NotificationChannel;
+import com.example.delivflowbackend.deliverable.entity.NotificationStatus;
+import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
+import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
+import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -42,6 +50,9 @@ public class WorkspaceService {
     private final ProjectMemberRepository projectMemberRepository;
     private final IUserRepository userRepository;
     private final CurrentUserService currentUserService;
+    private final DeliverableRepository deliverableRepository;
+    private final ActivityLogRepository activityLogRepository;
+    private final NotificationRepository notificationRepository;
 
     @Transactional
     public WorkspaceResponse createWorkspace(CreateWorkspaceRequest request) {
@@ -159,6 +170,8 @@ public class WorkspaceService {
                 .joinedAt(Instant.now())
                 .build();
         projectMemberRepository.save(member);
+        recordActivity(creator, project, "PROJECT_CREATED", "PROJECT", project.getId(),
+                "{\"name\":\"" + escapeJson(project.getName()) + "\"}");
         return toProjectResponse(project);
     }
 
@@ -219,7 +232,9 @@ public class WorkspaceService {
             String description = request.description().trim();
             project.setDescription(description.isEmpty() ? null : description);
         }
-        return toProjectResponse(projectRepository.save(project));
+        project = projectRepository.save(project);
+        recordActivity(user, project, "PROJECT_UPDATED", "PROJECT", project.getId(), "{}");
+        return toProjectResponse(project);
     }
 
     @Transactional
@@ -231,6 +246,7 @@ public class WorkspaceService {
         requireProjectMemberManager(membership, project, user);
         project.setStatus(ProjectStatus.ARCHIVED);
         projectRepository.save(project);
+        recordActivity(user, project, "PROJECT_ARCHIVED", "PROJECT", project.getId(), "{}");
     }
 
     @Transactional(readOnly = true)
@@ -333,8 +349,14 @@ public class WorkspaceService {
     public List<MemberResponse> listProjectMembers(UUID workspaceId, UUID projectId) {
         User currentUser = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
-        requireActiveWorkspaceMember(workspace, currentUser);
+        WorkspaceMember workspaceMember = requireActiveWorkspaceMember(workspace, currentUser);
         Project project = findProjectInWorkspace(workspaceId, projectId);
+        if (workspaceMember.getRole() != WorkspaceRole.OWNER
+                && workspaceMember.getRole() != WorkspaceRole.ADMIN
+                && projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                        projectId, currentUser.getId(), MembershipStatus.ACTIVE).isEmpty()) {
+            throw new AccessDeniedException("Project access denied");
+        }
         return projectMemberRepository
                 .findByIdProjectIdAndStatusOrderByCreatedAtAsc(
                         project.getId(), MembershipStatus.ACTIVE)
@@ -382,6 +404,23 @@ public class WorkspaceService {
             membership.setJoinedAt(Instant.now());
         }
         membership = projectMemberRepository.save(membership);
+        recordActivity(currentUser, project, "PROJECT_MEMBER_ADDED", "PROJECT_MEMBER",
+                membership.getId().getUserId(),
+                "{\"role\":\"" + membership.getRole().name() + "\"}");
+        if (!membership.getUser().getId().equals(currentUser.getId())) {
+            notificationRepository.save(Notification.builder()
+                    .user(membership.getUser())
+                    .channel(NotificationChannel.IN_APP)
+                    .status(NotificationStatus.PENDING)
+                    .type("PROJECT_MEMBER_ADDED")
+                    .title("Added to project")
+                    .body("You were added to " + project.getName() + ".")
+                    .referenceType("PROJECT")
+                    .referenceId(project.getId())
+                    .workspaceId(workspaceId)
+                    .projectId(projectId)
+                    .build());
+        }
         return toMemberResponse(membership.getUser(), membership.getRole().name());
     }
 
@@ -417,6 +456,8 @@ public class WorkspaceService {
                         projectId, userId, MembershipStatus.ACTIVE)
                 .orElseThrow(() -> new ResourceNotFoundException("Project member not found"));
         projectMemberRepository.delete(target);
+        recordActivity(currentUser, project, "PROJECT_MEMBER_REMOVED", "PROJECT_MEMBER",
+                target.getUser().getId(), "{}");
     }
 
     private Workspace findWorkspace(UUID workspaceId) {
@@ -516,7 +557,45 @@ public class WorkspaceService {
                 workspace.getUpdatedAt());
     }
 
+    private void recordActivity(User actor, Project project, String action,
+                                String entityType, UUID entityId, String metadata) {
+        activityLogRepository.save(ActivityLog.builder()
+                .user(actor)
+                .workspace(project.getWorkspace())
+                .project(project)
+                .action(action)
+                .entityType(entityType)
+                .entityId(entityId)
+                .metadata(metadata)
+                .build());
+    }
+
+    private String escapeJson(String value) {
+        return value == null ? "" : value
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r");
+    }
+
     private ProjectResponse toProjectResponse(Project project) {
+        List<com.example.delivflowbackend.deliverable.entity.Deliverable> submitted =
+                deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()).stream()
+                        .filter(deliverable -> deliverable.getStatus() != DeliverableStatus.DRAFT
+                                && deliverable.getStatus() != DeliverableStatus.ARCHIVED)
+                        .filter(deliverable -> deliverable.getStatus() != null)
+                        .toList();
+        int approved = (int) submitted.stream()
+                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.APPROVED)
+                .count();
+        int inReview = (int) submitted.stream()
+                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.IN_REVIEW)
+                .count();
+        int changesRequested = (int) submitted.stream()
+                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.CHANGES_REQUESTED)
+                .count();
+        int total = submitted.size();
+        int progress = total == 0 ? 0 : (approved * 100) / total;
         return new ProjectResponse(
                 project.getId(),
                 project.getWorkspace().getId(),
@@ -525,6 +604,11 @@ public class WorkspaceService {
                 project.getStatus(),
                 project.getCreatedBy().getId(),
                 project.getCreatedAt(),
-                project.getUpdatedAt());
+                project.getUpdatedAt(),
+                total,
+                approved,
+                inReview,
+                changesRequested,
+                progress);
     }
 }

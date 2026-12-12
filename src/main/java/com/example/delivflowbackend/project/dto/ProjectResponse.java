@@ -13,6 +13,11 @@ public record ProjectResponse(
         ProjectStatus status,
         UUID createdByUserId,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        int totalSubmittedDeliverables,
+        int approvedDeliverables,
+        int inReviewDeliverables,
+        int changesRequestedDeliverables,
+        int progressPercentage
 ) {
 }
