@@ -7,6 +7,7 @@ public record ActivityResponse(
         UUID id,
         UUID userId,
         String userName,
+        String userAvatarUrl,
         String action,
         String entityType,
         UUID entityId,
