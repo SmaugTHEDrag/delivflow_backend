@@ -32,6 +32,14 @@ public class DeliverableController {
         return deliverableService.createDeliverable(workspaceId, projectId, request);
     }
 
+    @PatchMapping("/deliverables/{deliverableId}")
+    public DeliverableResponse updateDeliverable(
+            @PathVariable UUID workspaceId, @PathVariable UUID projectId,
+            @PathVariable UUID deliverableId,
+            @Valid @RequestBody UpdateDeliverableRequest request) {
+        return deliverableService.updateDeliverable(workspaceId, projectId, deliverableId, request);
+    }
+
     @GetMapping("/deliverables/{deliverableId}")
     public DeliverableResponse getDeliverable(
             @PathVariable UUID workspaceId, @PathVariable UUID projectId,
