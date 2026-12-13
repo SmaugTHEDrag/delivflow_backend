@@ -11,14 +11,13 @@ import com.example.delivflowbackend.project.dto.UpdateProjectMemberRoleRequest;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
-import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
+import com.example.delivflowbackend.project.service.ProjectCreationService;
 import com.example.delivflowbackend.deliverable.entity.ActivityLog;
 import com.example.delivflowbackend.deliverable.entity.Notification;
 import com.example.delivflowbackend.deliverable.entity.NotificationChannel;
 import com.example.delivflowbackend.deliverable.entity.NotificationStatus;
 import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
 import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
-import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -50,7 +49,7 @@ public class WorkspaceService {
     private final ProjectMemberRepository projectMemberRepository;
     private final IUserRepository userRepository;
     private final CurrentUserService currentUserService;
-    private final DeliverableRepository deliverableRepository;
+    private final ProjectCreationService projectCreationService;
     private final ActivityLogRepository activityLogRepository;
     private final NotificationRepository notificationRepository;
 
@@ -145,34 +144,7 @@ public class WorkspaceService {
 
     @Transactional
     public ProjectResponse createProject(UUID workspaceId, CreateProjectRequest request) {
-        User creator = currentUserService.getCurrentUser();
-        Workspace workspace = findWorkspace(workspaceId);
-        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, creator);
-        if (membership.getRole() != WorkspaceRole.OWNER) {
-            throw new AccessDeniedException("Only workspace owners can create projects");
-        }
-
-        Project project = Project.builder()
-                .workspace(workspace)
-                .name(request.name().trim())
-                .description(request.description() == null ? null : request.description().trim())
-                .status(ProjectStatus.ACTIVE)
-                .createdBy(creator)
-                .build();
-        project = projectRepository.save(project);
-
-        ProjectMember member = ProjectMember.builder()
-                .id(new ProjectMemberId(project.getId(), creator.getId()))
-                .project(project)
-                .user(creator)
-                .role(ProjectRole.ADMIN)
-                .status(MembershipStatus.ACTIVE)
-                .joinedAt(Instant.now())
-                .build();
-        projectMemberRepository.save(member);
-        recordActivity(creator, project, "PROJECT_CREATED", "PROJECT", project.getId(),
-                "{\"name\":\"" + escapeJson(project.getName()) + "\"}");
-        return toProjectResponse(project);
+        return projectCreationService.createProject(workspaceId, request);
     }
 
     @Transactional(readOnly = true)
@@ -189,7 +161,7 @@ public class WorkspaceService {
             projects = projectRepository.findActiveAssignedProjects(
                     workspaceId, user.getId(), MembershipStatus.ACTIVE);
         }
-        return projects.stream().map(this::toProjectResponse).toList();
+        return projects.stream().map(projectCreationService::toProjectResponse).toList();
     }
 
     @Transactional(readOnly = true)
@@ -205,7 +177,7 @@ public class WorkspaceService {
                         projectId, user.getId(), MembershipStatus.ACTIVE).isEmpty()) {
             throw new AccessDeniedException("Project access denied");
         }
-        return toProjectResponse(project);
+        return projectCreationService.toProjectResponse(project);
     }
 
     @Transactional
@@ -234,7 +206,7 @@ public class WorkspaceService {
         }
         project = projectRepository.save(project);
         recordActivity(user, project, "PROJECT_UPDATED", "PROJECT", project.getId(), "{}");
-        return toProjectResponse(project);
+        return projectCreationService.toProjectResponse(project);
     }
 
     @Transactional
@@ -570,45 +542,4 @@ public class WorkspaceService {
                 .build());
     }
 
-    private String escapeJson(String value) {
-        return value == null ? "" : value
-                .replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r");
-    }
-
-    private ProjectResponse toProjectResponse(Project project) {
-        List<com.example.delivflowbackend.deliverable.entity.Deliverable> submitted =
-                deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()).stream()
-                        .filter(deliverable -> deliverable.getStatus() != DeliverableStatus.DRAFT
-                                && deliverable.getStatus() != DeliverableStatus.ARCHIVED)
-                        .filter(deliverable -> deliverable.getStatus() != null)
-                        .toList();
-        int approved = (int) submitted.stream()
-                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.APPROVED)
-                .count();
-        int inReview = (int) submitted.stream()
-                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.IN_REVIEW)
-                .count();
-        int changesRequested = (int) submitted.stream()
-                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.CHANGES_REQUESTED)
-                .count();
-        int total = submitted.size();
-        int progress = total == 0 ? 0 : (approved * 100) / total;
-        return new ProjectResponse(
-                project.getId(),
-                project.getWorkspace().getId(),
-                project.getName(),
-                project.getDescription(),
-                project.getStatus(),
-                project.getCreatedBy().getId(),
-                project.getCreatedAt(),
-                project.getUpdatedAt(),
-                total,
-                approved,
-                inReview,
-                changesRequested,
-                progress);
-    }
 }

@@ -8,7 +8,7 @@ import com.example.delivflowbackend.project.dto.ProjectResponse;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
-import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
+import com.example.delivflowbackend.project.service.ProjectCreationService;
 import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
 import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
 import com.example.delivflowbackend.user.repository.IUserRepository;
@@ -46,7 +46,7 @@ class WorkspaceServiceTest {
     @Mock private ProjectMemberRepository projectMemberRepository;
     @Mock private IUserRepository userRepository;
     @Mock private CurrentUserService currentUserService;
-    @Mock private DeliverableRepository deliverableRepository;
+    @Mock private ProjectCreationService projectCreationService;
     @Mock private ActivityLogRepository activityLogRepository;
     @Mock private NotificationRepository notificationRepository;
     @InjectMocks private WorkspaceService service;
@@ -70,6 +70,8 @@ class WorkspaceServiceTest {
                 .owner(user)
                 .createdAt(Instant.now())
                 .build();
+        lenient().when(projectCreationService.toProjectResponse(any(Project.class)))
+                .thenAnswer(invocation -> projectResponse(invocation.getArgument(0)));
     }
 
     @Test
@@ -118,39 +120,17 @@ class WorkspaceServiceTest {
     }
 
     @Test
-    void nonOwnerCannotCreateProject() {
-        WorkspaceMember member = ownerMembership();
-        member.setRole(WorkspaceRole.MEMBER);
-        when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
-        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
-                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(member));
-
-        assertThatThrownBy(() -> service.createProject(
-                workspace.getId(), new CreateProjectRequest("Website", "Launch")))
-                .isInstanceOf(AccessDeniedException.class);
-        verifyNoInteractions(projectRepository, projectMemberRepository);
-    }
-
-    @Test
-    void ownerCreatesProjectAndAgencyOwnerMembership() {
+    void createProjectDelegatesToProjectCreationService() {
         Project project = projectFor("Website");
-        when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
-        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
-                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(ownerMembership()));
-        when(projectRepository.save(any(Project.class))).thenReturn(project);
+        CreateProjectRequest request = new CreateProjectRequest("Website", "Launch");
+        ProjectResponse expected = projectResponse(project);
+        when(projectCreationService.createProject(workspace.getId(), request)).thenReturn(expected);
 
         ProjectResponse response = service.createProject(
-                workspace.getId(), new CreateProjectRequest("Website", "Launch"));
+                workspace.getId(), request);
 
         assertThat(response.name()).isEqualTo("Website");
-        ArgumentCaptor<ProjectMember> captor = ArgumentCaptor.forClass(ProjectMember.class);
-        verify(projectMemberRepository).save(captor.capture());
-        assertThat(captor.getValue().getRole()).isEqualTo(ProjectRole.ADMIN);
-        assertThat(captor.getValue().getStatus()).isEqualTo(MembershipStatus.ACTIVE);
+        verify(projectCreationService).createProject(workspace.getId(), request);
     }
 
     @Test
@@ -524,5 +504,22 @@ class WorkspaceServiceTest {
                 .createdBy(user)
                 .createdAt(Instant.now())
                 .build();
+    }
+
+    private ProjectResponse projectResponse(Project project) {
+        return new ProjectResponse(
+                project.getId(),
+                project.getWorkspace().getId(),
+                project.getName(),
+                project.getDescription(),
+                project.getStatus(),
+                project.getCreatedBy().getId(),
+                project.getCreatedAt(),
+                project.getUpdatedAt(),
+                0,
+                0,
+                0,
+                0,
+                0);
     }
 }
