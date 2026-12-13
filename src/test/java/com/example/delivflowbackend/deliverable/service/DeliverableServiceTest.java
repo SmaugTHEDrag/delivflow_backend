@@ -227,6 +227,49 @@ class DeliverableServiceTest {
     }
 
     @Test
+    void clientListAndDetailHideRevisionDraftVersionsButKeepSubmittedVersions() {
+        Deliverable returned = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("Returned work")
+                .status(DeliverableStatus.CHANGES_REQUESTED).createdBy(agency).build();
+        DeliverableVersion submitted = DeliverableVersion.builder()
+                .id(UUID.randomUUID()).deliverable(returned).versionNo(1)
+                .description("Public submitted version").status(DeliverableVersionStatus.CHANGES_REQUESTED)
+                .submittedBy(client).createdBy(agency).build();
+        DeliverableVersion draftRevision = DeliverableVersion.builder()
+                .id(UUID.randomUUID()).deliverable(returned).versionNo(2)
+                .description("Private revision draft").resourceUrl("https://private.example/revision")
+                .status(DeliverableVersionStatus.DRAFT).createdBy(agency).build();
+
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                eq(workspace.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(WorkspaceMember.builder().role(WorkspaceRole.MEMBER).build()));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                eq(project.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()))
+                .thenReturn(List.of(returned));
+        when(deliverableRepository.findByIdAndProjectId(returned.getId(), project.getId()))
+                .thenReturn(Optional.of(returned));
+        when(versionRepository.findByDeliverableIdOrderByVersionNoAsc(returned.getId()))
+                .thenReturn(List.of(submitted, draftRevision));
+
+        List<com.example.delivflowbackend.deliverable.dto.DeliverableResponse> listed =
+                service.listDeliverables(workspace.getId(), project.getId());
+        com.example.delivflowbackend.deliverable.dto.DeliverableResponse detail =
+                service.getDeliverable(workspace.getId(), project.getId(), returned.getId());
+
+        assertEquals(1, listed.get(0).versions().size());
+        assertEquals("Public submitted version", listed.get(0).versions().get(0).description());
+        assertEquals(1, detail.versions().size());
+        assertFalse(detail.versions().stream()
+                .anyMatch(version -> "Private revision draft".equals(version.description())
+                        || "https://private.example/revision".equals(version.resourceUrl())));
+    }
+
+    @Test
     void returnedDeliverableCreatesOneDraftRevisionAndSubmitUsesIt() {
         Deliverable deliverable = Deliverable.builder()
                 .id(UUID.randomUUID()).project(project).title("Old title").status(DeliverableStatus.CHANGES_REQUESTED)

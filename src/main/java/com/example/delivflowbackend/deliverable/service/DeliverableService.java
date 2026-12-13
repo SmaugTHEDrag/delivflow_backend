@@ -99,6 +99,7 @@ public class DeliverableService {
                 && version.getStatus() == DeliverableVersionStatus.CHANGES_REQUESTED) {
             throw new ConflictException("Create a revised version before resubmitting");
         }
+        boolean resubmission = deliverable.getStatus() == DeliverableStatus.CHANGES_REQUESTED;
         if (version.getStatus() != DeliverableVersionStatus.DRAFT) {
             throw new ConflictException("The latest version is not in draft state");
         }
@@ -110,10 +111,13 @@ public class DeliverableService {
         deliverable.setStatus(DeliverableStatus.IN_REVIEW);
         deliverableRepository.save(deliverable);
 
-        recordActivity(actor, project, "DELIVERABLE_SUBMITTED", "DELIVERABLE",
-                deliverable.getId(), "{\"versionNo\":" + version.getVersionNo() + "}");
+        recordActivity(actor, project,
+                resubmission ? "DELIVERABLE_REVISION_RESUBMITTED" : "DELIVERABLE_SUBMITTED",
+                "DELIVERABLE", deliverable.getId(),
+                "{\"versionNo\":" + version.getVersionNo() + "}");
         notifyProjectMembers(project, actor, ProjectRole.CLIENT,
-                "DELIVERABLE_SUBMITTED", "New deliverable submitted",
+                resubmission ? "DELIVERABLE_REVISION_RESUBMITTED" : "DELIVERABLE_SUBMITTED",
+                resubmission ? "Revised deliverable submitted" : "New deliverable submitted",
                 deliverable.getTitle() + " is ready for review.", "DELIVERABLE", deliverable.getId());
         return toDeliverableResponse(deliverable);
     }
@@ -193,7 +197,7 @@ public class DeliverableService {
         return deliverableRepository.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
                 .filter(deliverable -> !isClientActor(project, actor)
                         || deliverable.getStatus() != DeliverableStatus.DRAFT)
-                .map(this::toDeliverableResponse)
+                .map(deliverable -> toDeliverableResponse(deliverable, project, actor))
                 .toList();
     }
 
@@ -205,7 +209,7 @@ public class DeliverableService {
         if (isClientActor(project, actor) && deliverable.getStatus() == DeliverableStatus.DRAFT) {
             throw new ResourceNotFoundException("Deliverable not found");
         }
-        return toDeliverableResponse(deliverable);
+        return toDeliverableResponse(deliverable, project, actor);
     }
 
     @Transactional
@@ -219,6 +223,10 @@ public class DeliverableService {
             throw new ResourceNotFoundException("Deliverable not found");
         }
         DeliverableVersion version = findVersion(deliverable, versionId);
+        if (isClientActor(project, actor)
+                && version.getStatus() == DeliverableVersionStatus.DRAFT) {
+            throw new ResourceNotFoundException("Deliverable version not found");
+        }
         if (version.getStatus() != DeliverableVersionStatus.IN_REVIEW) {
             throw new ConflictException("Comments can only be added while a version is in review");
         }
@@ -240,6 +248,17 @@ public class DeliverableService {
 
         recordActivity(actor, project, "DELIVERABLE_COMMENTED", "COMMENT",
                 comment.getId(), "{\"deliverableId\":\"" + deliverableId + "\"}");
+        if (isClientActor(project, actor)) {
+            notifyProjectMembers(project, actor, null,
+                    "DELIVERABLE_COMMENTED", "New client comment",
+                    "A client commented on " + deliverable.getTitle() + ".", "DELIVERABLE",
+                    deliverable.getId(), true);
+        } else {
+            notifyProjectMembers(project, actor, ProjectRole.CLIENT,
+                    "DELIVERABLE_COMMENTED", "New agency comment",
+                    "An agency member commented on " + deliverable.getTitle() + ".", "DELIVERABLE",
+                    deliverable.getId());
+        }
         return toCommentResponse(comment);
     }
 
@@ -253,7 +272,11 @@ public class DeliverableService {
                 && deliverable.getStatus() == DeliverableStatus.DRAFT) {
             throw new ResourceNotFoundException("Deliverable not found");
         }
-        findVersion(deliverable, versionId);
+        DeliverableVersion version = findVersion(deliverable, versionId);
+        if (isClientActor(project, actor)
+                && version.getStatus() == DeliverableVersionStatus.DRAFT) {
+            throw new ResourceNotFoundException("Deliverable version not found");
+        }
         return commentRepository.findByVersionIdAndDeletedAtIsNullOrderByCreatedAtAsc(versionId).stream()
                 .map(this::toCommentResponse)
                 .toList();
@@ -338,6 +361,8 @@ public class DeliverableService {
         return activityLogRepository.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
                 .filter(activity -> !isClientActor(project, actor)
                         || (!"DELIVERABLE_CREATED".equals(activity.getAction())
+                        && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
+                        && !isPrivateRevisionActivity(project, activity)
                         && !("DELIVERABLE".equals(activity.getEntityType())
                         && activity.getEntityId() != null
                         && hiddenDraftIds.contains(activity.getEntityId()))))
@@ -345,6 +370,7 @@ public class DeliverableService {
                         activity.getId(),
                         activity.getUser() == null ? null : activity.getUser().getId(),
                         activity.getUser() == null ? null : displayName(activity.getUser()),
+                        activity.getUser() == null ? null : activity.getUser().getAvatarUrl(),
                         activity.getAction(),
                         activity.getEntityType(),
                         activity.getEntityId(),
@@ -468,6 +494,20 @@ public class DeliverableService {
                 .orElseThrow(() -> new ResourceNotFoundException("Deliverable not found"));
     }
 
+    private boolean isPrivateRevisionActivity(Project project, ActivityLog activity) {
+        if (!"DELIVERABLE_UPDATED".equals(activity.getAction())
+                || !"DELIVERABLE".equals(activity.getEntityType())
+                || activity.getEntityId() == null) {
+            return false;
+        }
+        return deliverableRepository.findByIdAndProjectId(activity.getEntityId(), project.getId())
+                .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.CHANGES_REQUESTED)
+                .flatMap(deliverable -> versionRepository
+                        .findTopByDeliverableIdOrderByVersionNoDesc(deliverable.getId()))
+                .filter(version -> version.getStatus() == DeliverableVersionStatus.DRAFT)
+                .isPresent();
+    }
+
     private DeliverableVersion findVersion(Deliverable deliverable, UUID versionId) {
         return versionRepository.findById(versionId)
                 .filter(v -> v.getDeliverable().getId().equals(deliverable.getId()))
@@ -496,6 +536,7 @@ public class DeliverableService {
     private void notifyProjectMembers(Project project, User actor, ProjectRole exactRole,
                                       String type, String title, String body,
                                       String referenceType, UUID referenceId, boolean agencyRecipients) {
+        java.util.Set<UUID> notified = new java.util.HashSet<>();
         for (ProjectMember member : projectMemberRepository.findByIdProjectIdAndStatusOrderByCreatedAtAsc(
                 project.getId(), MembershipStatus.ACTIVE)) {
             if (member.getUser().getId().equals(actor.getId())) continue;
@@ -503,6 +544,7 @@ public class DeliverableService {
                     ? member.getRole() == exactRole
                     : agencyRecipients && isAgencyRole(member.getRole());
             if (recipient) {
+                notified.add(member.getUser().getId());
                 notificationRepository.save(Notification.builder()
                         .user(member.getUser())
                         .channel(NotificationChannel.IN_APP)
@@ -517,6 +559,29 @@ public class DeliverableService {
                         .build());
             }
         }
+        if (agencyRecipients) {
+            for (WorkspaceMember member : workspaceMemberRepository
+                    .findByIdWorkspaceIdAndStatusOrderByCreatedAtAsc(
+                            project.getWorkspace().getId(), MembershipStatus.ACTIVE)) {
+                if (member.getUser().getId().equals(actor.getId())
+                        || notified.contains(member.getUser().getId())) continue;
+                if (member.getRole() == WorkspaceRole.OWNER || member.getRole() == WorkspaceRole.ADMIN) {
+                    notified.add(member.getUser().getId());
+                    notificationRepository.save(Notification.builder()
+                            .user(member.getUser())
+                            .channel(NotificationChannel.IN_APP)
+                            .status(NotificationStatus.PENDING)
+                            .type(type)
+                            .title(title)
+                            .body(body)
+                            .referenceType(referenceType)
+                            .referenceId(referenceId)
+                            .workspaceId(project.getWorkspace().getId())
+                            .projectId(project.getId())
+                            .build());
+                }
+            }
+        }
     }
 
     private boolean isAgencyRole(ProjectRole role) {
@@ -529,6 +594,19 @@ public class DeliverableService {
     private DeliverableResponse toDeliverableResponse(Deliverable deliverable) {
         List<DeliverableVersionResponse> versions = versionRepository
                 .findByDeliverableIdOrderByVersionNoAsc(deliverable.getId()).stream()
+                .map(this::toVersionResponse)
+                .toList();
+        return new DeliverableResponse(deliverable.getId(), deliverable.getProject().getId(),
+                deliverable.getTitle(), deliverable.getDescription(), deliverable.getStatus().name(),
+                deliverable.getCreatedBy().getId(), deliverable.getCreatedAt(), deliverable.getUpdatedAt(), versions);
+    }
+
+    private DeliverableResponse toDeliverableResponse(
+            Deliverable deliverable, Project project, User actor) {
+        List<DeliverableVersionResponse> versions = versionRepository
+                .findByDeliverableIdOrderByVersionNoAsc(deliverable.getId()).stream()
+                .filter(version -> !isClientActor(project, actor)
+                        || version.getStatus() != DeliverableVersionStatus.DRAFT)
                 .map(this::toVersionResponse)
                 .toList();
         return new DeliverableResponse(deliverable.getId(), deliverable.getProject().getId(),
