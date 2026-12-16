@@ -362,6 +362,8 @@ public class DeliverableService {
                 .filter(activity -> !isClientActor(project, actor)
                         || (!"DELIVERABLE_CREATED".equals(activity.getAction())
                         && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
+                        && !"PAYMENT_RECORDED".equals(activity.getAction())
+                        && !"PAYMENT_REVERSED".equals(activity.getAction())
                         && !isPrivateRevisionActivity(project, activity)
                         && !("DELIVERABLE".equals(activity.getEntityType())
                         && activity.getEntityId() != null
