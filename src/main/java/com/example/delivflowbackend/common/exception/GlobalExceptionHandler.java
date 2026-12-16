@@ -44,6 +44,13 @@ public class GlobalExceptionHandler {
                 .body(Map.of("message", "Email verification synchronization is temporarily unavailable"));
     }
 
+    @ExceptionHandler(PdfGenerationException.class)
+    public ResponseEntity<?> handlePdfGenerationFailure(PdfGenerationException ex) {
+        return ResponseEntity
+                .status(HttpStatus.INTERNAL_SERVER_ERROR)
+                .body(Map.of("message", "Invoice PDF could not be generated"));
+    }
+
     @ExceptionHandler({IllegalArgumentException.class, IllegalStateException.class})
     public ResponseEntity<?> handleBadRequest(RuntimeException ex) {
         return ResponseEntity
