@@ -16,8 +16,17 @@ import com.example.delivflowbackend.deliverable.entity.ActivityLog;
 import com.example.delivflowbackend.deliverable.entity.Notification;
 import com.example.delivflowbackend.deliverable.entity.NotificationChannel;
 import com.example.delivflowbackend.deliverable.entity.NotificationStatus;
+import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
 import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
+import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
 import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
+import com.example.delivflowbackend.deliverable.dto.ActivityResponse;
+import com.example.delivflowbackend.invoice.entity.Invoice;
+import com.example.delivflowbackend.invoice.entity.InvoicePaymentStatus;
+import com.example.delivflowbackend.invoice.entity.InvoiceStatus;
+import com.example.delivflowbackend.invoice.repository.InvoicePaymentRepository;
+import com.example.delivflowbackend.invoice.repository.InvoiceRepository;
+import com.example.delivflowbackend.invoice.service.InvoicePaymentCalculator;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -26,6 +35,9 @@ import com.example.delivflowbackend.workspace.dto.MemberResponse;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceMemberRoleRequest;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceRequest;
 import com.example.delivflowbackend.workspace.dto.WorkspaceResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceStatisticsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceDeliverableInsightsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceFinancialInsightsResponse;
 import com.example.delivflowbackend.workspace.entity.*;
 import com.example.delivflowbackend.workspace.repository.WorkspaceMemberRepository;
 import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
@@ -33,10 +45,18 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.PageRequest;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -52,6 +72,9 @@ public class WorkspaceService {
     private final ProjectCreationService projectCreationService;
     private final ActivityLogRepository activityLogRepository;
     private final NotificationRepository notificationRepository;
+    private final DeliverableRepository deliverableRepository;
+    private final InvoiceRepository invoiceRepository;
+    private final InvoicePaymentRepository invoicePaymentRepository;
 
     @Transactional
     public WorkspaceResponse createWorkspace(CreateWorkspaceRequest request) {
@@ -100,6 +123,203 @@ public class WorkspaceService {
         Workspace workspace = findWorkspace(workspaceId);
         WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
         return toWorkspaceResponse(workspace, membership.getRole());
+    }
+
+    @Transactional(readOnly = true)
+    public WorkspaceStatisticsResponse getWorkspaceStatistics(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        requireActiveWorkspaceMember(workspace, user);
+
+        long active = 0;
+        long completed = 0;
+        long onHold = 0;
+        long archived = 0;
+
+        for (Object[] row : projectRepository.countByWorkspaceAndStatus(workspaceId)) {
+            ProjectStatus status = (ProjectStatus) row[0];
+            long count = (Long) row[1];
+            switch (status) {
+                case ACTIVE -> active = count;
+                case COMPLETED -> completed = count;
+                case ON_HOLD -> onHold = count;
+                case ARCHIVED -> archived = count;
+            }
+        }
+
+        return new WorkspaceStatisticsResponse(
+                active + completed + onHold + archived,
+                active,
+                completed,
+                onHold,
+                archived);
+    }
+
+    @Transactional(readOnly = true)
+    public WorkspaceDeliverableInsightsResponse getWorkspaceDeliverableInsights(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
+
+        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
+                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, user.getId())
+                .stream()
+                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
+
+        List<Object[]> rows = clientActor
+                ? deliverableRepository.countByWorkspaceAndStatusExcludingDraft(
+                        workspaceId, DeliverableStatus.DRAFT)
+                : deliverableRepository.countByWorkspaceAndStatus(workspaceId);
+
+        long draft = 0;
+        long inReview = 0;
+        long changesRequested = 0;
+        long approved = 0;
+        long archived = 0;
+        for (Object[] row : rows) {
+            DeliverableStatus status = (DeliverableStatus) row[0];
+            long count = (Long) row[1];
+            switch (status) {
+                case DRAFT -> draft = count;
+                case IN_REVIEW -> inReview = count;
+                case CHANGES_REQUESTED -> changesRequested = count;
+                case APPROVED -> approved = count;
+                case ARCHIVED -> archived = count;
+            }
+        }
+
+        return new WorkspaceDeliverableInsightsResponse(
+                draft + inReview + changesRequested + approved + archived,
+                draft,
+                inReview,
+                changesRequested,
+                approved,
+                archived,
+                inReview);
+    }
+
+    @Transactional(readOnly = true)
+    public WorkspaceFinancialInsightsResponse getWorkspaceFinancialInsights(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
+        if (membership.getRole() != WorkspaceRole.OWNER
+                && membership.getRole() != WorkspaceRole.ADMIN) {
+            throw new AccessDeniedException("Only workspace owners or administrators can view financial insights");
+        }
+
+        List<Invoice> issuedInvoices = invoiceRepository.findByWorkspaceIdAndStatus(
+                workspaceId, InvoiceStatus.ISSUED);
+        Set<String> excludedCurrencies = new TreeSet<>();
+        List<Invoice> vndInvoices = new ArrayList<>();
+        for (Invoice invoice : issuedInvoices) {
+            if ("VND".equalsIgnoreCase(invoice.getCurrencyCode())) {
+                vndInvoices.add(invoice);
+            } else {
+                excludedCurrencies.add(
+                        invoice.getCurrencyCode() == null ? "UNKNOWN" : invoice.getCurrencyCode());
+            }
+        }
+
+        List<UUID> invoiceIds = vndInvoices.stream().map(Invoice::getId).toList();
+        java.util.Map<UUID, BigDecimal> paidByInvoice = new java.util.HashMap<>();
+        if (!invoiceIds.isEmpty()) {
+            for (InvoicePaymentRepository.InvoicePaymentTotal total
+                    : invoicePaymentRepository.sumActiveByInvoiceIds(invoiceIds)) {
+                paidByInvoice.put(total.getInvoiceId(),
+                        normalizeMoney(total.getAmountPaid()));
+            }
+        }
+
+        BigDecimal totalInvoiced = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalPaid = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal outstanding = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        long unpaid = 0;
+        long partiallyPaid = 0;
+        long paid = 0;
+        long overdue = 0;
+        LocalDate today = LocalDate.now();
+
+        for (Invoice invoice : vndInvoices) {
+            BigDecimal invoiceTotal = normalizeMoney(invoice.getTotal());
+            BigDecimal amountPaid = paidByInvoice.getOrDefault(
+                    invoice.getId(), BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+            var summary = InvoicePaymentCalculator.summarize(
+                    InvoiceStatus.ISSUED, invoiceTotal, amountPaid);
+            InvoicePaymentStatus status = summary.paymentStatus();
+
+            totalInvoiced = totalInvoiced.add(invoiceTotal);
+            totalPaid = totalPaid.add(amountPaid);
+            outstanding = outstanding.add(summary.outstandingBalance());
+            if (status == InvoicePaymentStatus.UNPAID) unpaid++;
+            else if (status == InvoicePaymentStatus.PARTIALLY_PAID) partiallyPaid++;
+            else if (status == InvoicePaymentStatus.PAID) paid++;
+
+            if (invoice.getDueDate() != null
+                    && invoice.getDueDate().isBefore(today)
+                    && summary.outstandingBalance().compareTo(BigDecimal.ZERO) > 0) {
+                overdue++;
+            }
+        }
+
+        totalInvoiced = normalizeMoney(totalInvoiced);
+        totalPaid = normalizeMoney(totalPaid);
+        outstanding = normalizeMoney(outstanding);
+        return new WorkspaceFinancialInsightsResponse(
+                totalInvoiced,
+                totalPaid,
+                outstanding,
+                unpaid,
+                partiallyPaid,
+                paid,
+                overdue,
+                "VND",
+                !excludedCurrencies.isEmpty(),
+                List.copyOf(excludedCurrencies));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ActivityResponse> getWorkspaceActivity(UUID workspaceId) {
+        User actor = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, actor);
+
+        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
+                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, actor.getId())
+                .stream()
+                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
+
+        Set<UUID> hiddenDraftIds = new HashSet<>();
+        if (clientActor) {
+            for (var deliverable : deliverableRepository.findByProjectWorkspaceIdOrderByCreatedAtDesc(workspaceId)) {
+                if (deliverable.getStatus() == DeliverableStatus.DRAFT) {
+                    hiddenDraftIds.add(deliverable.getId());
+                }
+            }
+        }
+
+        Set<UUID> privateDraftIds = hiddenDraftIds;
+        return activityLogRepository.findByWorkspaceIdOrderByCreatedAtDesc(
+                        workspaceId, PageRequest.of(0, 50)).stream()
+                .filter(activity -> !clientActor
+                        || (!"DELIVERABLE_CREATED".equals(activity.getAction())
+                        && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
+                        && !"PAYMENT_RECORDED".equals(activity.getAction())
+                        && !"PAYMENT_REVERSED".equals(activity.getAction())
+                        && !("DELIVERABLE".equals(activity.getEntityType())
+                        && activity.getEntityId() != null
+                        && privateDraftIds.contains(activity.getEntityId()))))
+                .map(activity -> new ActivityResponse(
+                        activity.getId(),
+                        activity.getUser() == null ? null : activity.getUser().getId(),
+                        activity.getUser() == null ? null : activityDisplayName(activity.getUser()),
+                        activity.getUser() == null ? null : activity.getUser().getAvatarUrl(),
+                        activity.getAction(),
+                        activity.getEntityType(),
+                        activity.getEntityId(),
+                        activity.getMetadata(),
+                        activity.getCreatedAt()))
+                .toList();
     }
 
     @Transactional
@@ -430,6 +650,21 @@ public class WorkspaceService {
         projectMemberRepository.delete(target);
         recordActivity(currentUser, project, "PROJECT_MEMBER_REMOVED", "PROJECT_MEMBER",
                 target.getUser().getId(), "{}");
+    }
+
+    private BigDecimal normalizeMoney(BigDecimal value) {
+        return value == null
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private String activityDisplayName(User user) {
+        String fullName = Stream.of(user.getFirstName(), user.getLastName())
+                .filter(name -> name != null && !name.isBlank())
+                .collect(java.util.stream.Collectors.joining(" "));
+        if (!fullName.isBlank()) return fullName;
+        if (user.getUsername() != null && !user.getUsername().isBlank()) return user.getUsername();
+        return user.getEmail();
     }
 
     private Workspace findWorkspace(UUID workspaceId) {
