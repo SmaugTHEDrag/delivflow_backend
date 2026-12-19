@@ -13,6 +13,8 @@ import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -32,6 +34,7 @@ import java.util.Map;
 @Component
 @RequiredArgsConstructor
 public class KeycloakUserSyncFilter extends OncePerRequestFilter {
+    private static final Logger log = LoggerFactory.getLogger(KeycloakUserSyncFilter.class);
 
     private final CurrentUserService currentUserService;
 
@@ -66,7 +69,7 @@ public class KeycloakUserSyncFilter extends OncePerRequestFilter {
 
                 // Ensures the application user exists and is not DISABLED
             } catch (org.springframework.security.access.AccessDeniedException e) {
-
+                log.warn("Authenticated user synchronization denied");
                 writeError(
                         response,
                         HttpServletResponse.SC_FORBIDDEN,
@@ -74,7 +77,9 @@ public class KeycloakUserSyncFilter extends OncePerRequestFilter {
                 );
                 return;
 
-            } catch (Exception ignored) {
+            } catch (Exception ex) {
+                log.error("Unable to synchronize authenticated user: {}",
+                        ex == null ? "unknown" : ex.getClass().getName());
                 writeError(
                         response,
                         HttpServletResponse.SC_INTERNAL_SERVER_ERROR,

@@ -19,10 +19,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.Jwt;
+import com.example.delivflowbackend.deliverable.service.DeliverableService;
+import com.example.delivflowbackend.invoice.service.InvoiceService;
+import com.example.delivflowbackend.workspace.service.WorkspaceService;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -61,6 +65,15 @@ class SecurityAuthorizationTest {
 
     @MockitoBean
     private JwtDecoder jwtDecoder;
+
+    @MockitoBean
+    private WorkspaceService workspaceService;
+
+    @MockitoBean
+    private InvoiceService invoiceService;
+
+    @MockitoBean
+    private DeliverableService deliverableService;
 
     @BeforeEach
     void configureInvalidTokenDecoder() {
@@ -362,6 +375,42 @@ class SecurityAuthorizationTest {
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.deprecated").value(true))
                 .andExpect(jsonPath("$.paths['/api/me'].get.security[0].bearerAuth").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].patch.security[0].bearerAuth").exists());
+    }
+
+    @Test
+    void workspaceResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        when(workspaceService.getWorkspace(workspaceId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Workspace access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}", workspaceId).with(jwt()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void invoiceCrossResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        UUID invoiceId = UUID.randomUUID();
+        when(invoiceService.getInvoice(workspaceId, projectId, invoiceId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Invoice access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}/projects/{projectId}/invoices/{invoiceId}",
+                        workspaceId, projectId, invoiceId).with(jwt()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void deliverableCrossResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        UUID deliverableId = UUID.randomUUID();
+        when(deliverableService.getDeliverable(workspaceId, projectId, deliverableId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Deliverable access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}/projects/{projectId}/deliverables/{deliverableId}",
+                        workspaceId, projectId, deliverableId).with(jwt()))
+                .andExpect(status().isForbidden());
     }
 
 }

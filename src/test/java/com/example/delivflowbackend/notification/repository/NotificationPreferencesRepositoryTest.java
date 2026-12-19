@@ -15,7 +15,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(properties = {
-        "spring.datasource.password=dummy",
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=none"
 })

@@ -3,7 +3,6 @@ package com.example.delivflowbackend.common.config;
 import com.example.delivflowbackend.common.security.KeycloakUserSyncFilter;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -72,6 +71,7 @@ public class SecurityConfig {
                                 "/api/auth/resend-verification")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll()
+                        .requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers("/api/ping", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                         .permitAll()
                         .anyRequest().authenticated())
@@ -94,26 +94,30 @@ public class SecurityConfig {
     }
 
     @Bean
-    @ConditionalOnMissingBean(JwtDecoder.class)
     JwtDecoder jwtDecoder(
             @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuerUri,
             @Value("${app.security.jwt.audiences:}") String configuredAudiences) {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withIssuerLocation(issuerUri).build();
-        OAuth2TokenValidator<Jwt> validator = JwtValidators.createDefaultWithIssuer(issuerUri);
         List<String> audiences = Arrays.stream(configuredAudiences.split(","))
                 .map(String::trim)
                 .filter(value -> !value.isEmpty())
                 .toList();
-        if (!audiences.isEmpty()) {
-            OAuth2TokenValidator<Jwt> audienceValidator = jwt -> jwt.getAudience().stream()
-                    .anyMatch(audiences::contains)
-                    ? OAuth2TokenValidatorResult.success()
-                    : OAuth2TokenValidatorResult.failure(
-                            new OAuth2Error("invalid_token", "Required audience is missing", null));
-            validator = new DelegatingOAuth2TokenValidator<>(validator, audienceValidator);
+        if (audiences.isEmpty()) {
+            throw new IllegalStateException(
+                    "app.security.jwt.audiences must contain at least one configured JWT audience");
         }
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withIssuerLocation(issuerUri).build();
+        OAuth2TokenValidator<Jwt> validator = JwtValidators.createDefaultWithIssuer(issuerUri);
+        validator = new DelegatingOAuth2TokenValidator<>(validator, audienceValidator(audiences));
         decoder.setJwtValidator(validator);
         return decoder;
+    }
+
+    static OAuth2TokenValidator<Jwt> audienceValidator(List<String> audiences) {
+        return jwt -> List.copyOf(jwt.getAudience() == null ? List.of() : jwt.getAudience()).stream()
+                .anyMatch(audiences::contains)
+                ? OAuth2TokenValidatorResult.success()
+                : OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Required audience is missing", null));
     }
 
     @Bean

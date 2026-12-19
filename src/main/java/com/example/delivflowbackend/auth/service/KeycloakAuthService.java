@@ -8,10 +8,12 @@ import com.example.delivflowbackend.common.exception.KeycloakIntegrationExceptio
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
 import com.example.delivflowbackend.common.util.EmailUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtException;
@@ -25,7 +27,9 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
+import java.net.http.HttpClient;
 import java.net.URI;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -64,9 +68,30 @@ public class KeycloakAuthService {
     private final JwtDecoder jwtDecoder;
     private final RestClient restClient;
 
-    @Autowired
     public KeycloakAuthService(KeycloakProperties properties, JwtDecoder jwtDecoder) {
-        this(properties, jwtDecoder, RestClient.create());
+        this(properties, jwtDecoder, createTimedRestClient(Duration.ofSeconds(5), Duration.ofSeconds(10)));
+    }
+
+    @Autowired
+    public KeycloakAuthService(
+            KeycloakProperties properties,
+            JwtDecoder jwtDecoder,
+            @Value("${app.keycloak.http-connect-timeout:5s}") Duration connectTimeout,
+            @Value("${app.keycloak.http-read-timeout:10s}") Duration readTimeout) {
+        this(properties, jwtDecoder, createTimedRestClient(connectTimeout, readTimeout));
+    }
+
+    private static RestClient createTimedRestClient(
+            Duration connectTimeout, Duration readTimeout) {
+        HttpClient httpClient = HttpClient.newBuilder()
+                .connectTimeout(connectTimeout)
+                .build();
+        JdkClientHttpRequestFactory requestFactory =
+                new JdkClientHttpRequestFactory(httpClient);
+        requestFactory.setReadTimeout(readTimeout);
+        return RestClient.builder()
+                .requestFactory(requestFactory)
+                .build();
     }
 
     public KeycloakAuthService(KeycloakProperties properties,

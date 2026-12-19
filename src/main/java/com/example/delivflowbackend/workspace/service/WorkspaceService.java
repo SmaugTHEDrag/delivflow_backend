@@ -381,7 +381,7 @@ public class WorkspaceService {
             projects = projectRepository.findActiveAssignedProjects(
                     workspaceId, user.getId(), MembershipStatus.ACTIVE);
         }
-        return projects.stream().map(projectCreationService::toProjectResponse).toList();
+        return projectCreationService.toProjectResponses(projects);
     }
 
     @Transactional(readOnly = true)

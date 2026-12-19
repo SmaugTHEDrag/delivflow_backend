@@ -26,7 +26,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {
-        "spring.datasource.password=dummy",
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=none"
 })

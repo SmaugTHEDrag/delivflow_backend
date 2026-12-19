@@ -28,7 +28,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Service
@@ -90,6 +92,43 @@ public class ProjectCreationService {
                 .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.CHANGES_REQUESTED)
                 .count();
         int total = submitted.size();
+        return toProjectResponse(project, total, approved, inReview, changesRequested);
+    }
+
+    public List<ProjectResponse> toProjectResponses(List<Project> projects) {
+        if (projects.isEmpty()) {
+            return List.of();
+        }
+        Map<UUID, int[]> countsByProject = new HashMap<>();
+        for (Project project : projects) {
+            countsByProject.put(project.getId(), new int[4]);
+        }
+        List<UUID> projectIds = projects.stream().map(Project::getId).toList();
+        for (Object[] row : deliverableRepository.summarizeSubmittedByProject(
+                projectIds,
+                List.of(DeliverableStatus.DRAFT, DeliverableStatus.ARCHIVED))) {
+            UUID projectId = (UUID) row[0];
+            DeliverableStatus status = (DeliverableStatus) row[1];
+            int count = ((Number) row[2]).intValue();
+            int[] counts = countsByProject.get(projectId);
+            if (counts == null) {
+                continue;
+            }
+            counts[0] += count;
+            if (status == DeliverableStatus.APPROVED) counts[1] += count;
+            if (status == DeliverableStatus.IN_REVIEW) counts[2] += count;
+            if (status == DeliverableStatus.CHANGES_REQUESTED) counts[3] += count;
+        }
+        return projects.stream()
+                .map(project -> {
+                    int[] counts = countsByProject.get(project.getId());
+                    return toProjectResponse(project, counts[0], counts[1], counts[2], counts[3]);
+                })
+                .toList();
+    }
+
+    private ProjectResponse toProjectResponse(
+            Project project, int total, int approved, int inReview, int changesRequested) {
         int progress = total == 0 ? 0 : (approved * 100) / total;
         return new ProjectResponse(
                 project.getId(),

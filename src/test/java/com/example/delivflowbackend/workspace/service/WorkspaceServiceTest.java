@@ -27,6 +27,8 @@ import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -82,6 +84,10 @@ class WorkspaceServiceTest {
                 .build();
         lenient().when(projectCreationService.toProjectResponse(any(Project.class)))
                 .thenAnswer(invocation -> projectResponse(invocation.getArgument(0)));
+        lenient().when(projectCreationService.toProjectResponses(anyList()))
+                .thenAnswer(invocation -> invocation.<java.util.List<Project>>getArgument(0).stream()
+                        .map(project -> projectResponse(project))
+                        .toList());
     }
 
     @Test
@@ -414,6 +420,72 @@ class WorkspaceServiceTest {
         assertThat(response.name()).isEqualTo("Website refresh");
         assertThat(response.description()).isNull();
         assertThat(member.getRole()).isEqualTo(WorkspaceRole.MEMBER);
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ProjectRole.class, names = {"ADMIN", "AGENCY_OWNER"})
+    void projectManagerRolesDoNotChangeWorkspaceRole(ProjectRole projectRole) {
+        Project project = projectFor("Website");
+        WorkspaceMember workspaceMember = ownerMembership();
+        workspaceMember.setRole(WorkspaceRole.MEMBER);
+        ProjectMember projectMember = ProjectMember.builder()
+                .id(new ProjectMemberId(project.getId(), user.getId()))
+                .project(project)
+                .user(user)
+                .role(projectRole)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(workspaceMember));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(projectMember));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.updateProject(workspace.getId(), project.getId(),
+                new com.example.delivflowbackend.project.dto.UpdateProjectRequest("Updated", null));
+
+        assertThat(workspaceMember.getRole()).isEqualTo(WorkspaceRole.MEMBER);
+    }
+
+    @Test
+    void removingWorkspaceMemberRevokesProjectMemberships() {
+        UUID targetUserId = UUID.randomUUID();
+        WorkspaceMember target = WorkspaceMember.builder()
+                .id(new WorkspaceMemberId(workspace.getId(), targetUserId))
+                .workspace(workspace)
+                .role(WorkspaceRole.MEMBER)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        User targetUser = new User();
+        targetUser.setId(targetUserId);
+        target.setUser(targetUser);
+        ProjectMember projectMember = ProjectMember.builder()
+                .id(new ProjectMemberId(UUID.randomUUID(), targetUserId))
+                .project(projectFor("Website"))
+                .user(targetUser)
+                .role(ProjectRole.MEMBER)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ownerMembership()));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), targetUserId, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(target));
+        when(projectMemberRepository.findWorkspaceProjectMemberships(
+                workspace.getId(), targetUserId))
+                .thenReturn(List.of(projectMember));
+
+        service.removeWorkspaceMember(workspace.getId(), targetUserId);
+
+        verify(projectMemberRepository).delete(projectMember);
     }
 
     @Test
