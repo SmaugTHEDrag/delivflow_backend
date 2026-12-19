@@ -200,6 +200,18 @@ class SecurityAuthorizationTest {
     }
 
     @Test
+    void notificationPreferencesRequireAuthentication() throws Exception {
+        mockMvc.perform(get("/api/notification-preferences"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/api/notification-preferences")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"projectActivity\":true,\"deliverableUpdates\":true,"
+                                + "\"clientReviews\":true,\"invoiceUpdates\":true,"
+                                + "\"workspaceActivity\":true}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void currentUserCanReadAndUpdateOnlyEditableProfileFields() throws Exception {
         User user = new User();
         user.setKeycloakId("current-subject");
