@@ -13,6 +13,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface InvoiceRepository extends JpaRepository<Invoice, UUID> {
+    @Query("""
+            select i from Invoice i
+            where i.workspaceId = :workspaceId and i.status = :status
+            """)
+    List<Invoice> findByWorkspaceIdAndStatus(
+            @Param("workspaceId") UUID workspaceId,
+            @Param("status") com.example.delivflowbackend.invoice.entity.InvoiceStatus status);
+
     @EntityGraph(attributePaths = {"project", "project.workspace", "client", "createdBy", "items"})
     List<Invoice> findByProjectIdOrderByCreatedAtDesc(UUID projectId);
 

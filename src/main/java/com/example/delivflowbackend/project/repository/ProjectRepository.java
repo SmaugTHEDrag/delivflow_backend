@@ -15,6 +15,14 @@ public interface ProjectRepository extends JpaRepository<Project, UUID> {
     boolean existsByWorkspace_Id(UUID workspaceId);
 
     @Query("""
+            select p.status, count(p)
+            from Project p
+            where p.workspace.id = :workspaceId
+            group by p.status
+            """)
+    List<Object[]> countByWorkspaceAndStatus(@Param("workspaceId") UUID workspaceId);
+
+    @Query("""
             select p from Project p
             join ProjectMember pm on pm.project = p
             where p.workspace.id = :workspaceId
