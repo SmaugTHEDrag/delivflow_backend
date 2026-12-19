@@ -2,6 +2,7 @@ package com.example.delivflowbackend.project.service;
 
 import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.deliverable.entity.ActivityLog;
+import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
 import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
 import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
 import com.example.delivflowbackend.project.dto.CreateProjectRequest;
@@ -121,6 +122,53 @@ class ProjectCreationServiceTest {
                 workspace.getId(), new CreateProjectRequest("Website", "   "));
 
         assertThat(response.description()).isNull();
+    }
+
+    @Test
+    void batchedProjectResponsesAggregateSubmittedDeliverablesOnce() {
+        Project first = project("First");
+        Project second = project("Second");
+        when(deliverableRepository.summarizeSubmittedByProject(
+                List.of(first.getId(), second.getId()),
+                List.of(DeliverableStatus.DRAFT, DeliverableStatus.ARCHIVED)))
+                .thenReturn(List.of(
+                        new Object[]{first.getId(), DeliverableStatus.APPROVED, 2L},
+                        new Object[]{first.getId(), DeliverableStatus.IN_REVIEW, 1L},
+                        new Object[]{second.getId(), DeliverableStatus.CHANGES_REQUESTED, 1L}));
+
+        List<ProjectResponse> responses =
+                service.toProjectResponses(List.of(first, second));
+
+        assertThat(responses).hasSize(2);
+        assertThat(responses.get(0).totalSubmittedDeliverables()).isEqualTo(3);
+        assertThat(responses.get(0).approvedDeliverables()).isEqualTo(2);
+        assertThat(responses.get(0).inReviewDeliverables()).isEqualTo(1);
+        assertThat(responses.get(1).totalSubmittedDeliverables()).isEqualTo(1);
+        assertThat(responses.get(1).changesRequestedDeliverables()).isEqualTo(1);
+        verify(deliverableRepository).summarizeSubmittedByProject(
+                List.of(first.getId(), second.getId()),
+                List.of(DeliverableStatus.DRAFT, DeliverableStatus.ARCHIVED));
+    }
+
+    @Test
+    void batchedProjectResponsesUseOneRepositoryCallForMultipleProjects() {
+        List<Project> projects = java.util.stream.IntStream.range(0, 10)
+                .mapToObj(index -> project("Project " + index))
+                .toList();
+        List<UUID> projectIds = projects.stream().map(Project::getId).toList();
+        when(deliverableRepository.summarizeSubmittedByProject(
+                projectIds,
+                List.of(DeliverableStatus.DRAFT, DeliverableStatus.ARCHIVED)))
+                .thenReturn(List.of());
+
+        service.toProjectResponses(projects);
+
+        verify(deliverableRepository, org.mockito.Mockito.times(1))
+                .summarizeSubmittedByProject(
+                        projectIds,
+                        List.of(DeliverableStatus.DRAFT, DeliverableStatus.ARCHIVED));
+        verify(deliverableRepository, org.mockito.Mockito.never())
+                .findByProjectIdOrderByCreatedAtDesc(any(UUID.class));
     }
 
     private void assertDeniedForRole(WorkspaceRole role) {

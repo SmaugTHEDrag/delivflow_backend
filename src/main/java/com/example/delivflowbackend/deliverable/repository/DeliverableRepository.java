@@ -19,6 +19,17 @@ public interface DeliverableRepository extends JpaRepository<Deliverable, UUID> 
     List<Deliverable> findByProjectWorkspaceIdOrderByCreatedAtDesc(UUID workspaceId);
 
     @Query("""
+            select d.project.id, d.status, count(d)
+            from Deliverable d
+            where d.project.id in :projectIds
+              and d.status not in :excludedStatuses
+            group by d.project.id, d.status
+            """)
+    List<Object[]> summarizeSubmittedByProject(
+            @Param("projectIds") List<UUID> projectIds,
+            @Param("excludedStatuses") List<DeliverableStatus> excludedStatuses);
+
+    @Query("""
             select d.status, count(d)
             from Deliverable d
             where d.project.workspace.id = :workspaceId
