@@ -6,6 +6,7 @@ import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.deliverable.dto.*;
 import com.example.delivflowbackend.deliverable.entity.*;
 import com.example.delivflowbackend.deliverable.repository.*;
+import com.example.delivflowbackend.notification.repository.NotificationPreferencesRepository;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
@@ -16,6 +17,7 @@ import com.example.delivflowbackend.workspace.entity.WorkspaceMember;
 import com.example.delivflowbackend.workspace.entity.WorkspaceRole;
 import com.example.delivflowbackend.workspace.repository.WorkspaceMemberRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -38,6 +40,8 @@ public class DeliverableService {
     private final ApprovalRepository approvalRepository;
     private final ActivityLogRepository activityLogRepository;
     private final NotificationRepository notificationRepository;
+    @Autowired
+    private NotificationPreferencesRepository notificationPreferencesRepository;
 
     @Transactional
     public DeliverableResponse createDeliverable(UUID workspaceId, UUID projectId, CreateDeliverableRequest request) {
@@ -529,6 +533,21 @@ public class DeliverableService {
                 .build());
     }
 
+    private boolean shouldSend(UUID userId, String type) {
+        if (notificationPreferencesRepository == null) return true;
+        com.example.delivflowbackend.notification.entity.NotificationPreferences preferences =
+                notificationPreferencesRepository.findById(userId).orElse(null);
+        if (preferences == null) return true;
+        if (type.contains("DELIVERABLE")) return preferences.isDeliverableUpdates();
+        if (type.contains("COMMENT") || type.contains("APPROVAL") || type.contains("REVIEW")) {
+            return preferences.isClientReviews();
+        }
+        if (type.contains("PROJECT")) return preferences.isProjectActivity();
+        if (type.contains("INVOICE") || type.contains("PAYMENT")) return preferences.isInvoiceUpdates();
+        if (type.contains("WORKSPACE")) return preferences.isWorkspaceActivity();
+        return true;
+    }
+
     private void notifyProjectMembers(Project project, User actor, ProjectRole exactRole,
                                       String type, String title, String body,
                                       String referenceType, UUID referenceId) {
@@ -547,28 +566,7 @@ public class DeliverableService {
                     : agencyRecipients && isAgencyRole(member.getRole());
             if (recipient) {
                 notified.add(member.getUser().getId());
-                notificationRepository.save(Notification.builder()
-                        .user(member.getUser())
-                        .channel(NotificationChannel.IN_APP)
-                        .status(NotificationStatus.PENDING)
-                        .type(type)
-                        .title(title)
-                        .body(body)
-                        .referenceType(referenceType)
-                        .referenceId(referenceId)
-                        .workspaceId(project.getWorkspace().getId())
-                        .projectId(project.getId())
-                        .build());
-            }
-        }
-        if (agencyRecipients) {
-            for (WorkspaceMember member : workspaceMemberRepository
-                    .findByIdWorkspaceIdAndStatusOrderByCreatedAtAsc(
-                            project.getWorkspace().getId(), MembershipStatus.ACTIVE)) {
-                if (member.getUser().getId().equals(actor.getId())
-                        || notified.contains(member.getUser().getId())) continue;
-                if (member.getRole() == WorkspaceRole.OWNER || member.getRole() == WorkspaceRole.ADMIN) {
-                    notified.add(member.getUser().getId());
+                if (shouldSend(member.getUser().getId(), type)) {
                     notificationRepository.save(Notification.builder()
                             .user(member.getUser())
                             .channel(NotificationChannel.IN_APP)
@@ -581,6 +579,31 @@ public class DeliverableService {
                             .workspaceId(project.getWorkspace().getId())
                             .projectId(project.getId())
                             .build());
+                }
+            }
+        }
+        if (agencyRecipients) {
+            for (WorkspaceMember member : workspaceMemberRepository
+                    .findByIdWorkspaceIdAndStatusOrderByCreatedAtAsc(
+                            project.getWorkspace().getId(), MembershipStatus.ACTIVE)) {
+                if (member.getUser().getId().equals(actor.getId())
+                        || notified.contains(member.getUser().getId())) continue;
+                if (member.getRole() == WorkspaceRole.OWNER || member.getRole() == WorkspaceRole.ADMIN) {
+                    notified.add(member.getUser().getId());
+                    if (shouldSend(member.getUser().getId(), type)) {
+                        notificationRepository.save(Notification.builder()
+                                .user(member.getUser())
+                                .channel(NotificationChannel.IN_APP)
+                                .status(NotificationStatus.PENDING)
+                                .type(type)
+                                .title(title)
+                                .body(body)
+                                .referenceType(referenceType)
+                                .referenceId(referenceId)
+                                .workspaceId(project.getWorkspace().getId())
+                                .projectId(project.getId())
+                                .build());
+                    }
                 }
             }
         }
