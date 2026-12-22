@@ -1,0 +1,113 @@
+name: Backend CI
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Unit and integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run Maven test suite
+        run: ./mvnw test
+
+      - name: Upload Surefire reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-surefire-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  postgresql-integration:
+    name: PostgreSQL integration tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: delivflow_test
+          POSTGRES_USER: delivflow
+          POSTGRES_PASSWORD: delivflow_ci_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U delivflow -d delivflow_test"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    env:
+      DELIVFLOW_TEST_POSTGRES_URL: jdbc:postgresql://localhost:5432/delivflow_test
+      DELIVFLOW_TEST_POSTGRES_USERNAME: delivflow
+      DELIVFLOW_TEST_POSTGRES_PASSWORD: delivflow_ci_password
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Run PostgreSQL-gated tests
+        run: ./mvnw test -Dtest=EmailVerificationPostgresIntegrationTest,GoogleLoginPostgresIntegrationTest,InvoicePostgresIntegrityTest,Phase11SqlCountTest
+
+      - name: Upload Surefire reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-postgresql-surefire-reports
+          path: target/surefire-reports/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  package:
+    name: Package application JAR
+    needs: [test, postgresql-integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Package Spring Boot application
+        run: ./mvnw clean package -DskipTests
+
+      - name: Upload application JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: delivflow-backend-jar
+          path: target/*.jar
+          if-no-files-found: error
+          retention-days: 7
