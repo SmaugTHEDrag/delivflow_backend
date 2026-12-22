@@ -8,7 +8,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 @SpringBootTest(
     properties = {
-        "spring.datasource.password=dummy",
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=none"
     }
