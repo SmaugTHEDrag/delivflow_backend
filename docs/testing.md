@@ -12,6 +12,14 @@ PostgreSQL-gated tests require `DELIVFLOW_TEST_POSTGRES_URL`, username and passw
 
 Do not run PostgreSQL integration tests against existing development/shared databases.
 
+Redis unit tests exercise cache hit/miss/fallback and key behavior. Redis integration tests use an isolated Testcontainers Redis instance; Docker must be available for those tests. Redis integration tests must not use the developer/shared Redis database.
+
+Project-template cache integration coverage includes JSON serialization, TTL expiry, workspace isolation and Redis outage behavior where the environment can provide isolated infrastructure.
+
+Workspace invitation email tests cover AES-GCM payload confidentiality/tamper detection, Resend HTTP behavior through a mock server, and an isolated PostgreSQL 17 + RabbitMQ 4 Testcontainers integration. Run `.\mvnw.cmd -Dtest=InvitationEmailPayloadCipherTest,ResendInvitationEmailClientTest,InvitationEmailInfrastructureIntegrationTest test` to execute these tests. The infrastructure integration test skips when Docker is unavailable and never connects to developer databases or brokers.
+
+RabbitMQ listener retries are bounded and rejected messages route to the durable invitation-email DLQ. Resend receives a stable event ID as an idempotency key. A process crash in the external-send/database-ack window remains an at-least-once delivery boundary; retries use the same provider key.
+
 ## Frontend
 
 The frontend has Vitest component/API tests and TypeScript/build scripts.

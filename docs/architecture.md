@@ -11,6 +11,9 @@ React 19 frontend
   -> Spring Boot REST API
        -> PostgreSQL
        -> Keycloak
+       -> Redis (optional project-template cache)
+       -> RabbitMQ (workspace invitation email)
+       -> Resend (external email delivery)
 ```
 
 - Frontend routing and protected routes are defined in the frontend repository under `src/routes/AppRoutes.tsx`.
@@ -18,6 +21,15 @@ React 19 frontend
 - JPA entities and repositories persist application profiles and business data.
 - Flyway migrations define and evolve the PostgreSQL schema.
 - Keycloak is the identity provider; PostgreSQL stores application profiles/business records, not Keycloak credentials or tokens.
+- Redis is optional disposable cache storage. PostgreSQL remains the source of truth, and Redis cache hits do not bypass Spring Security/workspace authorization.
+- Workspace invitation email remains inside the modular monolith: invitation creation stores an encrypted event in the PostgreSQL transactional outbox; a scheduled publisher sends confirmed messages to RabbitMQ; a backend listener delivers them through Resend. Keycloak continues to own authentication and account email verification.
+- Invitation tokens remain hashed in the invitation table and are encrypted in the outbox and broker payload using `INVITATION_EMAIL_ENCRYPTION_KEY`. Keep this key stable while events are pending or in RabbitMQ; rotate it only after draining or deliberately re-encrypting outstanding events.
+
+## Redis project-template cache
+
+Project-template list/detail reads use cache-aside in the application service boundary. Authorization and workspace membership checks run before Redis lookup. Cached values use the existing `ProjectTemplateResponse` DTO; JPA entities and authorization decisions are not cached.
+
+Cache keys include the configured environment and workspace ID. Mutations evict item/list keys after transaction commit, and bounded TTLs limit stale-data duration. Redis outages fall back to PostgreSQL.
 
 ## Backend module boundaries
 

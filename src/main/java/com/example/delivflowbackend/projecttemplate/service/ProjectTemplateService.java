@@ -11,6 +11,7 @@ import com.example.delivflowbackend.projecttemplate.dto.ProjectTemplateResponse;
 import com.example.delivflowbackend.projecttemplate.dto.UpdateProjectTemplateRequest;
 import com.example.delivflowbackend.projecttemplate.entity.ProjectTemplate;
 import com.example.delivflowbackend.projecttemplate.repository.ProjectTemplateRepository;
+import com.example.delivflowbackend.projecttemplate.cache.ProjectTemplateCacheService;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.workspace.entity.MembershipStatus;
 import com.example.delivflowbackend.workspace.entity.Workspace;
@@ -22,6 +23,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.Instant;
 import java.util.List;
@@ -35,6 +38,7 @@ public class ProjectTemplateService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final ProjectCreationService projectCreationService;
     private final CurrentUserService currentUserService;
+    private final ProjectTemplateCacheService projectTemplateCacheService;
 
     @Transactional
     public ProjectTemplateResponse createTemplate(
@@ -52,7 +56,9 @@ public class ProjectTemplateService {
                 .defaultProjectDescription(normalizeDescription(request.defaultProjectDescription()))
                 .createdBy(actor)
                 .build();
-        return toResponse(projectTemplateRepository.save(template));
+        ProjectTemplateResponse response = toResponse(projectTemplateRepository.save(template));
+        runAfterCommit(() -> projectTemplateCacheService.evictList(workspaceId));
+        return response;
     }
 
     @Transactional(readOnly = true)
@@ -60,11 +66,19 @@ public class ProjectTemplateService {
         User actor = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
         requireActiveWorkspaceMember(workspace, actor);
-        return projectTemplateRepository
+        java.util.Optional<List<ProjectTemplateResponse>> cached =
+                projectTemplateCacheService.getList(workspaceId);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
+        List<ProjectTemplateResponse> responses = projectTemplateRepository
                 .findByWorkspaceIdAndDeletedAtIsNullOrderByCreatedAtDesc(workspaceId)
                 .stream()
                 .map(this::toResponse)
                 .toList();
+        projectTemplateCacheService.putList(workspaceId, responses);
+        return responses;
     }
 
     @Transactional(readOnly = true)
@@ -72,7 +86,15 @@ public class ProjectTemplateService {
         User actor = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
         requireActiveWorkspaceMember(workspace, actor);
-        return toResponse(findActiveTemplate(workspaceId, templateId));
+        java.util.Optional<ProjectTemplateResponse> cached =
+                projectTemplateCacheService.getItem(workspaceId, templateId);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
+        ProjectTemplateResponse response = toResponse(findActiveTemplate(workspaceId, templateId));
+        projectTemplateCacheService.putItem(workspaceId, templateId, response);
+        return response;
     }
 
     @Transactional
@@ -101,7 +123,12 @@ public class ProjectTemplateService {
             template.setDefaultProjectDescription(
                     normalizeDescription(request.getDefaultProjectDescription()));
         }
-        return toResponse(projectTemplateRepository.save(template));
+        ProjectTemplateResponse response = toResponse(projectTemplateRepository.save(template));
+        runAfterCommit(() -> {
+            projectTemplateCacheService.evictItem(workspaceId, templateId);
+            projectTemplateCacheService.evictList(workspaceId);
+        });
+        return response;
     }
 
     @Transactional
@@ -120,7 +147,9 @@ public class ProjectTemplateService {
                 .defaultProjectDescription(source.getDefaultProjectDescription())
                 .createdBy(actor)
                 .build();
-        return toResponse(projectTemplateRepository.save(duplicate));
+        ProjectTemplateResponse response = toResponse(projectTemplateRepository.save(duplicate));
+        runAfterCommit(() -> projectTemplateCacheService.evictList(workspaceId));
+        return response;
     }
 
     @Transactional
@@ -132,6 +161,10 @@ public class ProjectTemplateService {
         ProjectTemplate template = findActiveTemplate(workspaceId, templateId);
         template.setDeletedAt(Instant.now());
         projectTemplateRepository.save(template);
+        runAfterCommit(() -> {
+            projectTemplateCacheService.evictItem(workspaceId, templateId);
+            projectTemplateCacheService.evictList(workspaceId);
+        });
     }
 
     @Transactional
@@ -214,5 +247,19 @@ public class ProjectTemplateService {
                 template.getCreatedBy().getId(),
                 template.getCreatedAt(),
                 template.getUpdatedAt());
+    }
+
+    private void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            action.run();
+                        }
+                    });
+            return;
+        }
+        action.run();
     }
 }
