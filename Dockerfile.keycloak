@@ -12,6 +12,7 @@ RUN chmod +x mvnw \
 FROM quay.io/keycloak/keycloak:26.8.0 AS builder
 
 ENV KC_DB=postgres \
+    KC_CACHE=local \
     KC_HEALTH_ENABLED=true \
     KC_HTTP_MANAGEMENT_HEALTH_ENABLED=false
 
@@ -25,12 +26,12 @@ FROM quay.io/keycloak/keycloak:26.8.0
 COPY --from=builder /opt/keycloak/ /opt/keycloak/
 
 ENV PORT=8080 \
+    KC_CACHE=local \
     KC_HTTP_ENABLED=true \
     KC_HEALTH_ENABLED=true \
     KC_HTTP_MANAGEMENT_HEALTH_ENABLED=false \
     KC_PROXY_HEADERS=xforwarded \
-    KC_HOSTNAME_STRICT=false \
-    JAVA_OPTS_APPEND="-XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -XX:MaxMetaspaceSize=160m -Xss256k"
+    JAVA_OPTS_APPEND="-XX:MaxRAMPercentage=40.0 -XX:InitialRAMPercentage=20.0 -XX:MaxMetaspaceSize=192m -Xss256k"
 
 EXPOSE 8080
 
