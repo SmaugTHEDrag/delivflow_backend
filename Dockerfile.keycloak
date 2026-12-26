@@ -1,0 +1,37 @@
+FROM eclipse-temurin:21-jdk-jammy AS spi-build
+
+WORKDIR /workspace
+
+COPY .mvn .mvn
+COPY mvnw ./
+COPY keycloak-providers/google-partial-name-normalizer keycloak-providers/google-partial-name-normalizer
+
+RUN chmod +x mvnw \
+    && ./mvnw -B -f keycloak-providers/google-partial-name-normalizer/pom.xml -DskipTests clean package
+
+FROM quay.io/keycloak/keycloak:26.8.0 AS builder
+
+ENV KC_DB=postgres \
+    KC_HEALTH_ENABLED=true \
+    KC_HTTP_MANAGEMENT_HEALTH_ENABLED=false
+
+COPY --from=spi-build /workspace/keycloak-providers/google-partial-name-normalizer/target/google-partial-name-normalizer-1.0.0.jar /opt/keycloak/providers/google-partial-name-normalizer.jar
+COPY themes /opt/keycloak/themes
+
+RUN /opt/keycloak/bin/kc.sh build
+
+FROM quay.io/keycloak/keycloak:26.8.0
+
+COPY --from=builder /opt/keycloak/ /opt/keycloak/
+
+ENV PORT=8080 \
+    KC_HTTP_ENABLED=true \
+    KC_HEALTH_ENABLED=true \
+    KC_HTTP_MANAGEMENT_HEALTH_ENABLED=false \
+    KC_PROXY_HEADERS=xforwarded \
+    KC_HOSTNAME_STRICT=false \
+    JAVA_OPTS_APPEND="-XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -XX:MaxMetaspaceSize=160m -Xss256k"
+
+EXPOSE 8080
+
+ENTRYPOINT ["sh", "-c", "exec /opt/keycloak/bin/kc.sh start --optimized --http-port=${PORT:-8080}"]
