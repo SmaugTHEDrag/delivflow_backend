@@ -200,4 +200,127 @@ class KeycloakSocialLoginSyncTest {
         assertThat(result).isSameAs(winner);
         verify(userRepository, times(2)).findByKeycloakId("google-subject-race");
     }
+
+    @Test
+    void usernameCollisionFallsBackToEmailWithoutModifyingExistingUser() {
+        Jwt googleJwt = Jwt.withTokenValue("google-access-token")
+                .header("alg", "RS256")
+                .issuer("http://localhost:8180/realms/delivflow")
+                .subject("google-subject-username-conflict")
+                .claim("email", "new.google@gmail.com")
+                .claim("preferred_username", "SharedUser")
+                .claim("given_name", "New")
+                .claim("family_name", "User")
+                .claim("email_verified", true)
+                .build();
+
+        User existingOther = new User();
+        existingOther.setKeycloakId("existing-subject");
+        existingOther.setUsername("shareduser");
+        existingOther.setEmail("other@example.com");
+
+        when(userRepository.findByKeycloakId("google-subject-username-conflict")).thenReturn(Optional.empty());
+        when(userRepository.findByEmail("new.google@gmail.com")).thenReturn(Optional.empty());
+        when(userRepository.findByUsernameIgnoreCase("SharedUser")).thenReturn(Optional.of(existingOther));
+        when(userRepository.findByUsernameIgnoreCase("new.google@gmail.com")).thenReturn(Optional.empty());
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        User result = currentUserService.requireLocalUser(googleJwt);
+
+        assertThat(result.getKeycloakId()).isEqualTo("google-subject-username-conflict");
+        assertThat(result.getEmail()).isEqualTo("new.google@gmail.com");
+        assertThat(result.getUsername()).isEqualTo("new.google@gmail.com");
+        assertThat(existingOther.getKeycloakId()).isEqualTo("existing-subject");
+        assertThat(existingOther.getUsername()).isEqualTo("shareduser");
+    }
+
+    @Test
+    void concurrentUsernameCollisionRetriesWithUniqueFallbackUsername() {
+        Jwt googleJwt = Jwt.withTokenValue("google-access-token")
+                .header("alg", "RS256")
+                .issuer("http://localhost:8180/realms/delivflow")
+                .subject("google-subject-username-race")
+                .claim("email", "race.user@gmail.com")
+                .claim("preferred_username", "raceuser")
+                .claim("email_verified", true)
+                .build();
+
+        User otherUser = new User();
+        otherUser.setKeycloakId("other-subject");
+        otherUser.setUsername("raceuser");
+
+        when(userRepository.findByKeycloakId("google-subject-username-race")).thenReturn(Optional.empty());
+        when(userRepository.findByEmail("race.user@gmail.com")).thenReturn(Optional.empty());
+        when(userRepository.findByUsernameIgnoreCase("raceuser"))
+                .thenReturn(Optional.empty(), Optional.of(otherUser));
+        when(userRepository.save(any(User.class)))
+                .thenThrow(new DataIntegrityViolationException("uq_users_username"))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        User result = currentUserService.requireLocalUser(googleJwt);
+
+        assertThat(result.getKeycloakId()).isEqualTo("google-subject-username-race");
+        assertThat(result.getEmail()).isEqualTo("race.user@gmail.com");
+        assertThat(result.getUsername()).startsWith("race.user@gmail.com_");
+        verify(userRepository, times(2)).save(any(User.class));
+    }
+
+    @Test
+    void nameNormalizationPreservesBothWhenBothClaimsArePresent() {
+        var names = CurrentUserService.resolveProfileNames("Nguyen", "Van");
+        assertThat(names.firstName()).isEqualTo("Nguyen");
+        assertThat(names.lastName()).isEqualTo("Van");
+    }
+
+    @Test
+    void nameNormalizationCopiesGivenNameToLastNameWhenOnlyGivenNameProvided() {
+        var names = CurrentUserService.resolveProfileNames("An", null);
+        assertThat(names.firstName()).isEqualTo("An");
+        assertThat(names.lastName()).isEqualTo("An");
+    }
+
+    @Test
+    void nameNormalizationCopiesFamilyNameToFirstNameWhenOnlyFamilyNameProvided() {
+        var names = CurrentUserService.resolveProfileNames(null, "Binh");
+        assertThat(names.firstName()).isEqualTo("Binh");
+        assertThat(names.lastName()).isEqualTo("Binh");
+    }
+
+    @Test
+    void nameNormalizationKeepsBothEmptyWhenBothClaimsAreAbsent() {
+        var names = CurrentUserService.resolveProfileNames(null, null);
+        assertThat(names.firstName()).isNull();
+        assertThat(names.lastName()).isNull();
+    }
+
+    @Test
+    void returningGoogleLoginPreservesManuallyEditedProfileNames() {
+        Jwt googleJwt = Jwt.withTokenValue("google-access-token")
+                .header("alg", "RS256")
+                .issuer("http://localhost:8180/realms/delivflow")
+                .subject("google-subject-edited")
+                .claim("email", "edited@gmail.com")
+                .claim("given_name", "GoogleFirst")
+                .claim("family_name", "GoogleLast")
+                .claim("name", "GoogleFirst GoogleLast")
+                .claim("email_verified", true)
+                .build();
+
+        User existing = new User();
+        existing.setKeycloakId("google-subject-edited");
+        existing.setEmail("edited@gmail.com");
+        existing.setUsername("edited@gmail.com");
+        existing.setFirstName("CustomFirst");
+        existing.setLastName("CustomLast");
+        existing.setEmailVerified(true);
+        existing.setStatus(UserStatus.ACTIVE);
+        when(userRepository.findByKeycloakId("google-subject-edited")).thenReturn(Optional.of(existing));
+
+        User result = currentUserService.requireLocalUser(googleJwt);
+
+        assertThat(result).isSameAs(existing);
+        assertThat(result.getFirstName()).isEqualTo("CustomFirst");
+        assertThat(result.getLastName()).isEqualTo("CustomLast");
+        verify(userRepository, never()).save(any());
+    }
 }
