@@ -117,6 +117,61 @@ class AuthServiceLoginTest {
     }
 
     @Test
+    void returningGoogleLoginRecognizesExistingUserAcrossRepeatedLoginsWithoutDuplicates() {
+        User existing = activeUser();
+        Jwt accessToken = Jwt.withTokenValue("access")
+                .header("alg", "RS256")
+                .issuer(ISSUER)
+                .subject(SUBJECT)
+                .claim("email", existing.getEmail())
+                .claim("email_verified", true)
+                .build();
+        when(keycloakAuthService.exchangeGoogleAuthorizationCode(anyString(), eq("a".repeat(43)), anyString()))
+                .thenReturn(new KeycloakTokenResponse(
+                        "access", "refresh-secret", 300L, 1200L, "Bearer", "id-token"));
+        when(keycloakAuthService.decodeValidatedAccessToken("access")).thenReturn(accessToken);
+        when(currentUserService.requireLocalUser(accessToken)).thenReturn(existing);
+        when(userRepository.save(existing)).thenReturn(existing);
+
+        ResponseEntity<?> first = authService.completeGoogleLogin(
+                new GoogleLoginExchangeRequest("code-1", "a".repeat(43), "nonce-value-1"));
+        ResponseEntity<?> second = authService.completeGoogleLogin(
+                new GoogleLoginExchangeRequest("code-2", "a".repeat(43), "nonce-value-2"));
+
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(((AuthTokenResponse) second.getBody()).data().user().getId())
+                .isEqualTo(existing.getId().toString());
+        assertThat(existing.getLastLoginAt()).isNotNull();
+        verify(userRepository, times(2)).save(existing);
+    }
+
+    @Test
+    void googleLoginRejectsEmailConflictWithDifferentKeycloakSubject() {
+        Jwt accessToken = Jwt.withTokenValue("access")
+                .header("alg", "RS256")
+                .issuer(ISSUER)
+                .subject("different-keycloak-subject")
+                .claim("email", "thai@example.com")
+                .claim("email_verified", true)
+                .build();
+        when(keycloakAuthService.exchangeGoogleAuthorizationCode("code", "a".repeat(43), "nonce-value"))
+                .thenReturn(new KeycloakTokenResponse(
+                        "access", "refresh-secret", 300L, 1200L, "Bearer", "id-token"));
+        when(keycloakAuthService.decodeValidatedAccessToken("access")).thenReturn(accessToken);
+        when(currentUserService.requireLocalUser(accessToken))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException(
+                        "A local profile already exists for this email"));
+
+        ResponseEntity<?> result = authService.completeGoogleLogin(
+                new GoogleLoginExchangeRequest("code", "a".repeat(43), "nonce-value"));
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).isNull();
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
     void registrationRejectsDuplicateUsername() {
         when(userRepository.findByEmail("thai@example.com")).thenReturn(Optional.empty());
         when(userRepository.findByUsernameIgnoreCase("thainguyen")).thenReturn(Optional.of(new User()));

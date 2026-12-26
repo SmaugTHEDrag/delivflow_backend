@@ -7,6 +7,8 @@ import com.example.delivflowbackend.common.exception.BadCredentialsException;
 import com.example.delivflowbackend.common.exception.KeycloakIntegrationException;
 import com.example.delivflowbackend.common.exception.UserAlreadyExistsException;
 import com.example.delivflowbackend.common.util.EmailUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
@@ -54,6 +56,7 @@ import java.util.Map;
 @Service
 public class KeycloakAuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(KeycloakAuthService.class);
     private static final String GRANT_TYPE_CLIENT_CREDENTIALS = "client_credentials";
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
@@ -254,6 +257,7 @@ public class KeycloakAuthService {
         if (code == null || code.isBlank()
                 || codeVerifier == null || !codeVerifier.matches("[A-Za-z0-9._~-]{43,128}")
                 || nonce == null || nonce.isBlank()) {
+            log.warn("event=google_login_failed stage=code_exchange reason=invalid_request_parameters");
             throw new BadCredentialsException("Google sign in could not be completed");
         }
         requireBackendClientSecret();
@@ -278,24 +282,36 @@ public class KeycloakAuthService {
                     || response.refreshToken() == null || response.refreshToken().isBlank()
                     || response.expiresIn() == null
                     || response.idToken() == null || response.idToken().isBlank()) {
+                log.warn("event=google_login_failed stage=code_exchange reason=incomplete_token_response");
                 throw new KeycloakIntegrationException("Keycloak social login response was incomplete");
             }
 
             Jwt accessToken = decodeValidatedToken(response.accessToken());
             Jwt idToken = decodeValidatedToken(response.idToken());
-            if (!nonce.equals(idToken.getClaimAsString("nonce"))
-                    || !java.util.Objects.equals(accessToken.getSubject(), idToken.getSubject())) {
+            if (!nonce.equals(idToken.getClaimAsString("nonce"))) {
+                log.warn("event=google_login_failed stage=token_validation reason=nonce_mismatch");
+                throw new BadCredentialsException("Google sign in could not be completed");
+            }
+            if (!java.util.Objects.equals(accessToken.getSubject(), idToken.getSubject())) {
+                log.warn("event=google_login_failed stage=token_validation reason=subject_mismatch");
                 throw new BadCredentialsException("Google sign in could not be completed");
             }
             return response;
         } catch (RestClientResponseException ex) {
+            KeycloakErrorResponse error = parseKeycloakError(ex);
+            log.warn("event=google_login_failed stage=code_exchange reason=keycloak_http_error status={} oauthError={}",
+                    ex.getStatusCode().value(), safeOAuthErrorCode(error.error()));
             if (ex.getStatusCode().is4xxClientError()) {
                 throw new BadCredentialsException("Google sign in could not be completed");
             }
             throw new KeycloakIntegrationException("Google sign in is temporarily unavailable");
         } catch (JwtException | IllegalArgumentException ex) {
+            log.warn("event=google_login_failed stage=token_validation reason=jwt_validation_failed exceptionType={}",
+                    ex.getClass().getSimpleName());
             throw new BadCredentialsException("Google sign in could not be completed");
         } catch (RestClientException ex) {
+            log.warn("event=google_login_failed stage=code_exchange reason=keycloak_unreachable exceptionType={}",
+                    ex.getClass().getSimpleName());
             throw new KeycloakIntegrationException("Google sign in is temporarily unavailable", ex);
         }
     }
@@ -431,6 +447,8 @@ public class KeycloakAuthService {
         try {
             return decodeValidatedToken(accessToken);
         } catch (JwtException | IllegalArgumentException ex) {
+            log.warn("event=google_login_failed stage=token_validation reason=access_token_decode_failed exceptionType={}",
+                    ex.getClass().getSimpleName());
             throw new BadCredentialsException("Google sign in could not be completed");
         }
     }
@@ -439,6 +457,7 @@ public class KeycloakAuthService {
         Jwt jwt = jwtDecoder.decode(token);
         String issuer = jwt.getIssuer() == null ? null : jwt.getIssuer().toString();
         if (issuer == null || issuer.isBlank() || jwt.getSubject() == null || jwt.getSubject().isBlank()) {
+            log.warn("event=google_login_failed stage=token_validation reason=missing_issuer_or_subject");
             throw new BadCredentialsException("Google sign in could not be completed");
         }
         return jwt;

@@ -48,7 +48,7 @@ class InvoicePostgresIntegrityTest {
                         + "where table_name = 'invoices' and column_name = 'currency_code'",
                 String.class);
 
-        assertThat(flywayVersion).isEqualTo(15);
+        assertThat(flywayVersion).isEqualTo(16);
         assertThat(currencyConstraints).isEqualTo(1);
         assertThat(paymentConstraints).isEqualTo(2);
         assertThat(currencyDefault).contains("VND");

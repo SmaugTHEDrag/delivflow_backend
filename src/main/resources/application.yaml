@@ -5,6 +5,31 @@ spring:
     import: optional:file:.env[.properties]
   application:
     name: delivflowbackend
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:delivflow}
+    password: ${RABBITMQ_PASSWORD:}
+    listener:
+      simple:
+        acknowledge-mode: auto
+        retry:
+          enabled: true
+          max-attempts: ${RABBITMQ_RETRY_MAX_ATTEMPTS:5}
+          initial-interval: ${RABBITMQ_RETRY_INITIAL_INTERVAL:1s}
+          multiplier: ${RABBITMQ_RETRY_MULTIPLIER:2}
+          max-interval: ${RABBITMQ_RETRY_MAX_INTERVAL:30s}
+        default-requeue-rejected: false
+    publisher-confirm-type: correlated
+    publisher-returns: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      username: ${REDIS_USERNAME:}
+      password: ${REDIS_PASSWORD:}
+      timeout: ${REDIS_TIMEOUT:100ms}
+      connect-timeout: ${REDIS_CONNECT_TIMEOUT:100ms}
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5433/delivflow}
     username: ${DB_USERNAME:delivflow}
@@ -29,6 +54,20 @@ spring:
           issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/delivflow}
 
 app:
+  invitation-email:
+    accept-url-template: ${INVITATION_ACCEPT_URL_TEMPLATE:http://localhost:5173/invitations/accept/{token}}
+    outbox-poll-delay-ms: ${INVITATION_OUTBOX_POLL_DELAY_MS:5000}
+    encryption-key: ${INVITATION_EMAIL_ENCRYPTION_KEY:}
+    resend:
+      base-url: ${RESEND_BASE_URL:https://api.resend.com}
+      api-key: ${RESEND_API_KEY:}
+      from: ${RESEND_FROM_EMAIL:}
+  cache:
+    project-templates:
+      enabled: ${PROJECT_TEMPLATE_CACHE_ENABLED:false}
+      environment: ${CACHE_ENVIRONMENT:local}
+      list-ttl: ${PROJECT_TEMPLATE_LIST_CACHE_TTL:5m}
+      detail-ttl: ${PROJECT_TEMPLATE_DETAIL_CACHE_TTL:5m}
   keycloak:
     base-url: ${KEYCLOAK_BASE_URL:http://localhost:8180}
     realm: ${KEYCLOAK_REALM:delivflow}

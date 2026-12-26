@@ -7,6 +7,7 @@ import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceInvitationRequest;
 import com.example.delivflowbackend.workspace.dto.WorkspaceInvitationResponse;
 import com.example.delivflowbackend.workspace.entity.*;
+import com.example.delivflowbackend.workspace.invitation.email.InvitationEmailOutboxService;
 import com.example.delivflowbackend.workspace.repository.WorkspaceInvitationRepository;
 import com.example.delivflowbackend.workspace.repository.WorkspaceMemberRepository;
 import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
@@ -31,6 +32,7 @@ public class WorkspaceInvitationService {
     private final WorkspaceMemberRepository workspaceMemberRepository;
     private final WorkspaceInvitationRepository invitationRepository;
     private final CurrentUserService currentUserService;
+    private final InvitationEmailOutboxService invitationEmailOutboxService;
 
     @Transactional
     public WorkspaceInvitationResponse createInvitation(UUID workspaceId, CreateWorkspaceInvitationRequest request) {
@@ -69,6 +71,7 @@ public class WorkspaceInvitationService {
                 .expiresAt(Instant.now().plusSeconds(7 * 24 * 60 * 60))
                 .build();
         invitation = invitationRepository.save(invitation);
+        invitationEmailOutboxService.create(workspace, invitation, token);
         return toResponse(invitation, token);
     }
 

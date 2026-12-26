@@ -18,6 +18,8 @@ import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.entity.UserStatus;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -36,6 +38,7 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final String UNKNOWN_CLIENT_ADDRESS = "unknown";
     private static final String VERIFICATION_RESEND_ACKNOWLEDGEMENT =
             "If the account exists and requires verification, a verification email may be sent.";
@@ -307,6 +310,7 @@ public class AuthService {
     @Transactional
     public ResponseEntity<?> completeGoogleLogin(GoogleLoginExchangeRequest request) {
         if (request == null) {
+            log.warn("event=google_login_failed stage=complete_login reason=null_request");
             return unauthorized("Google sign in could not be completed");
         }
         try {
@@ -315,6 +319,8 @@ public class AuthService {
             User user = currentUserService.requireLocalUser(
                     keycloakAuthService.decodeValidatedAccessToken(tokens.accessToken()));
             if (user.getStatus() != UserStatus.ACTIVE || !Boolean.TRUE.equals(user.getEmailVerified())) {
+                log.warn("event=google_login_failed stage=local_profile reason=inactive_or_unverified_profile status={} emailVerified={}",
+                        user.getStatus(), Boolean.TRUE.equals(user.getEmailVerified()));
                 return unauthorized("Google sign in could not be completed");
             }
             user.setLastLoginAt(Instant.now());
@@ -325,8 +331,13 @@ public class AuthService {
                     .body(AuthTokenResponse.success(
                             "Login successful", tokens.toTokenResponse(), toUserResponse(user)));
         } catch (BadCredentialsException | AccessDeniedException ex) {
+            log.warn("event=google_login_failed stage=complete_login reason={} exceptionType={}",
+                    ex instanceof AccessDeniedException ? "local_profile_denied" : "credentials_rejected",
+                    ex.getClass().getSimpleName());
             return unauthorized("Google sign in could not be completed");
         } catch (KeycloakIntegrationException ex) {
+            log.warn("event=google_login_failed stage=complete_login reason=keycloak_integration_unavailable exceptionType={}",
+                    ex.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(AuthResponse.failure("Authentication is temporarily unavailable"));
         }

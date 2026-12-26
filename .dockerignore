@@ -1,0 +1,13 @@
+.git
+.github
+.idea
+.vscode
+target
+.mvn/timing.properties
+node_modules
+dist
+build
+*.log
+.env
+.env.*
+!/.env.example

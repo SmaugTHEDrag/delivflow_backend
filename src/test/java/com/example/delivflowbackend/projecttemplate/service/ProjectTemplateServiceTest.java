@@ -11,6 +11,7 @@ import com.example.delivflowbackend.projecttemplate.dto.ProjectTemplateResponse;
 import com.example.delivflowbackend.projecttemplate.dto.UpdateProjectTemplateRequest;
 import com.example.delivflowbackend.projecttemplate.entity.ProjectTemplate;
 import com.example.delivflowbackend.projecttemplate.repository.ProjectTemplateRepository;
+import com.example.delivflowbackend.projecttemplate.cache.ProjectTemplateCacheService;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.workspace.entity.MembershipStatus;
 import com.example.delivflowbackend.workspace.entity.Workspace;
@@ -36,6 +37,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -46,6 +48,7 @@ class ProjectTemplateServiceTest {
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private ProjectCreationService projectCreationService;
     @Mock private CurrentUserService currentUserService;
+    @Mock private ProjectTemplateCacheService projectTemplateCacheService;
     @InjectMocks private ProjectTemplateService service;
 
     private User actor;
@@ -80,6 +83,7 @@ class ProjectTemplateServiceTest {
         assertThat(response.description()).isEqualTo("Setup");
         assertThat(response.defaultProjectName()).isEqualTo("Website");
         assertThat(response.createdByUserId()).isEqualTo(actor.getId());
+        verify(projectTemplateCacheService).evictList(workspace.getId());
     }
 
     @Test
@@ -114,6 +118,27 @@ class ProjectTemplateServiceTest {
     }
 
     @Test
+    void listCacheHitIsReturnedAfterWorkspaceAuthorization() {
+        arrangeWorkspace(WorkspaceRole.MEMBER);
+        ProjectTemplateResponse cached = new ProjectTemplateResponse(
+                UUID.randomUUID(),
+                workspace.getId(),
+                "Cached",
+                null,
+                "Cached",
+                null,
+                actor.getId(),
+                Instant.now(),
+                Instant.now());
+        when(projectTemplateCacheService.getList(workspace.getId()))
+                .thenReturn(Optional.of(List.of(cached)));
+
+        assertThat(service.listTemplates(workspace.getId())).containsExactly(cached);
+        verify(projectTemplateRepository, never())
+                .findByWorkspaceIdAndDeletedAtIsNullOrderByCreatedAtDesc(any());
+    }
+
+    @Test
     void updateRequiresAFieldAndPreservesOmittedValues() {
         arrangeWorkspace(WorkspaceRole.ADMIN);
         ProjectTemplate template = template();
@@ -129,6 +154,8 @@ class ProjectTemplateServiceTest {
         assertThat(response.description()).isEqualTo("Updated");
         assertThat(response.name()).isEqualTo("Website");
         assertThat(response.defaultProjectName()).isEqualTo("Website");
+        verify(projectTemplateCacheService).evictItem(workspace.getId(), template.getId());
+        verify(projectTemplateCacheService).evictList(workspace.getId());
 
         UpdateProjectTemplateRequest empty = new UpdateProjectTemplateRequest();
         assertThatThrownBy(() -> service.updateTemplate(
@@ -155,6 +182,7 @@ class ProjectTemplateServiceTest {
         assertThat(response.defaultProjectDescription())
                 .isEqualTo(source.getDefaultProjectDescription());
         assertThat(response.createdByUserId()).isEqualTo(actor.getId());
+        verify(projectTemplateCacheService).evictList(workspace.getId());
     }
 
     @Test
@@ -170,6 +198,8 @@ class ProjectTemplateServiceTest {
         service.deleteTemplate(workspace.getId(), template.getId());
 
         assertThat(template.getDeletedAt()).isNotNull();
+        verify(projectTemplateCacheService).evictItem(workspace.getId(), template.getId());
+        verify(projectTemplateCacheService).evictList(workspace.getId());
         assertThatThrownBy(() -> service.getTemplate(workspace.getId(), template.getId()))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
