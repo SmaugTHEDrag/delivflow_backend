@@ -147,6 +147,7 @@ services:
       - "${KEYCLOAK_HOST_PORT:-8180}:8080"
     volumes:
       - ./themes:/opt/keycloak/themes
+      - ./keycloak-providers/google-partial-name-normalizer/target/google-partial-name-normalizer-1.0.0.jar:/opt/keycloak/providers/google-partial-name-normalizer.jar:ro
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9000'"]
       interval: 10s
