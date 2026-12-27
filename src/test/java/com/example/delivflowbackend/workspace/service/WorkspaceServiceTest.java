@@ -93,7 +93,7 @@ class WorkspaceServiceTest {
     @Test
     void workspaceCreationCreatesOwnerMembershipTransactionally() {
         when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.existsBySlug("acme")).thenReturn(false);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("acme")).thenReturn(false);
         when(workspaceRepository.save(any(Workspace.class))).thenReturn(workspace);
 
         WorkspaceResponse response = service.createWorkspace(
@@ -104,6 +104,64 @@ class WorkspaceServiceTest {
         verify(workspaceMemberRepository).save(captor.capture());
         assertThat(captor.getValue().getRole()).isEqualTo(WorkspaceRole.OWNER);
         assertThat(captor.getValue().getStatus()).isEqualTo(MembershipStatus.ACTIVE);
+    }
+
+    @Test
+    void generatedSlugAppendsUniqueSuffixWhenBaseSlugExists() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("sunrise-studio")).thenReturn(true);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull(argThat(s -> s != null && s.startsWith("sunrise-studio-"))))
+                .thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> {
+            Workspace saved = invocation.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            return saved;
+        });
+
+        WorkspaceResponse response = service.createWorkspace(
+                new CreateWorkspaceRequest("Sunrise Studio", null));
+
+        assertThat(response.slug()).matches("^sunrise-studio-[a-f0-9]{6}$");
+    }
+
+    @Test
+    void explicitDuplicateSlugStillThrowsConflict() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("sunrise-studio")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.createWorkspace(
+                new CreateWorkspaceRequest("Sunrise Studio", "sunrise-studio")))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void unicodeWorkspaceNameFoldsDiacriticsAndVietnameseD() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("du-an-doi-a")).thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> {
+            Workspace saved = invocation.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            return saved;
+        });
+
+        WorkspaceResponse response = service.createWorkspace(
+                new CreateWorkspaceRequest("Dự án Đội A", null));
+
+        assertThat(response.slug()).isEqualTo("du-an-doi-a");
+    }
+
+    @Test
+    void generatedSlugRetriesOnDataIntegrityViolationThenThrowsConflict() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull(anyString())).thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class)))
+                .thenThrow(new DataIntegrityViolationException("uq_workspaces_slug_active"));
+
+        assertThatThrownBy(() -> service.createWorkspace(
+                new CreateWorkspaceRequest("Race Studio", null)))
+                .isInstanceOf(ConflictException.class);
+
+        verify(workspaceRepository, times(3)).save(any(Workspace.class));
     }
 
     @Test
@@ -275,7 +333,7 @@ class WorkspaceServiceTest {
                 workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
                 .thenReturn(Optional.of(ownerMembership()));
         when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(workspaceRepository.existsBySlugAndIdNot("acme-studio", workspace.getId()))
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot("acme-studio", workspace.getId()))
                 .thenReturn(false);
 
         WorkspaceResponse response = service.updateWorkspace(
@@ -294,7 +352,7 @@ class WorkspaceServiceTest {
         when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
                 workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
                 .thenReturn(Optional.of(ownerMembership()));
-        when(workspaceRepository.existsBySlugAndIdNot("other-workspace", workspace.getId()))
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot("other-workspace", workspace.getId()))
                 .thenReturn(true);
 
         assertThatThrownBy(() -> service.updateWorkspace(
@@ -491,7 +549,7 @@ class WorkspaceServiceTest {
     @Test
     void membershipFailureRollsBackWorkspaceCreation() {
         when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.existsBySlug("acme")).thenReturn(false);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("acme")).thenReturn(false);
         when(workspaceRepository.save(any(Workspace.class))).thenReturn(workspace);
         doThrow(new DataIntegrityViolationException("membership failure"))
                 .when(workspaceMemberRepository).save(any(WorkspaceMember.class));
