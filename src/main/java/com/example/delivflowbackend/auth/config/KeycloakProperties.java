@@ -2,6 +2,7 @@ package com.example.delivflowbackend.auth.config;
 
 import lombok.Getter;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Component;
  */
 @Getter
 @Component
+@ConditionalOnProperty(name = "app.auth.bff.enabled", havingValue = "true", matchIfMissing = true)
 public class KeycloakProperties {
 
     private final String baseUrl;        // e.g. http://localhost:8180
