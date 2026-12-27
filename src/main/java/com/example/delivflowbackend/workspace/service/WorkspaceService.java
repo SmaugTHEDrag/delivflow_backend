@@ -42,6 +42,7 @@ import com.example.delivflowbackend.workspace.entity.*;
 import com.example.delivflowbackend.workspace.repository.WorkspaceMemberRepository;
 import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,6 +50,7 @@ import org.springframework.data.domain.PageRequest;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -76,22 +78,22 @@ public class WorkspaceService {
     private final InvoiceRepository invoiceRepository;
     private final InvoicePaymentRepository invoicePaymentRepository;
 
+    private static final int MAX_SLUG_LENGTH = 100;
+    private static final int SLUG_SUFFIX_LENGTH = 6;
+    private static final int MAX_GENERATED_SLUG_RETRIES = 3;
+
     @Transactional
     public WorkspaceResponse createWorkspace(CreateWorkspaceRequest request) {
         User creator = currentUserService.getCurrentUser();
         String name = request.name().trim();
-        String slug = normalizeSlug(request.slug(), name);
+        boolean explicitSlug = request.slug() != null && !request.slug().isBlank();
+        String baseSlug = normalizeSlug(request.slug(), name);
 
-        if (workspaceRepository.existsBySlug(slug)) {
+        if (explicitSlug && workspaceRepository.existsBySlugAndArchivedAtIsNull(baseSlug)) {
             throw new ConflictException("Workspace slug already exists");
         }
 
-        Workspace workspace = Workspace.builder()
-                .name(name)
-                .slug(slug)
-                .owner(creator)
-                .build();
-        workspace = workspaceRepository.save(workspace);
+        Workspace workspace = saveWorkspaceWithSlug(creator, name, baseSlug, explicitSlug);
 
         WorkspaceMember membership = WorkspaceMember.builder()
                 .id(new WorkspaceMemberId(workspace.getId(), creator.getId()))
@@ -103,6 +105,62 @@ public class WorkspaceService {
                 .build();
         workspaceMemberRepository.save(membership);
         return toWorkspaceResponse(workspace, WorkspaceRole.OWNER);
+    }
+
+    private Workspace saveWorkspaceWithSlug(
+            User creator,
+            String name,
+            String baseSlug,
+            boolean explicitSlug) {
+        if (explicitSlug) {
+            try {
+                return workspaceRepository.save(Workspace.builder()
+                        .name(name)
+                        .slug(baseSlug)
+                        .owner(creator)
+                        .build());
+            } catch (DataIntegrityViolationException ex) {
+                throw new ConflictException("Workspace slug already exists");
+            }
+        }
+
+        for (int attempt = 0; attempt < MAX_GENERATED_SLUG_RETRIES; attempt++) {
+            String candidateSlug = attempt == 0
+                    ? resolveAvailableGeneratedSlug(baseSlug)
+                    : appendSlugSuffix(baseSlug);
+            try {
+                return workspaceRepository.save(Workspace.builder()
+                        .name(name)
+                        .slug(candidateSlug)
+                        .owner(creator)
+                        .build());
+            } catch (DataIntegrityViolationException ignored) {
+                // Retry with a fresh random suffix
+            }
+        }
+        throw new ConflictException("Workspace slug already exists");
+    }
+
+    private String resolveAvailableGeneratedSlug(String baseSlug) {
+        if (!workspaceRepository.existsBySlugAndArchivedAtIsNull(baseSlug)) {
+            return baseSlug;
+        }
+        for (int i = 0; i < MAX_GENERATED_SLUG_RETRIES; i++) {
+            String candidate = appendSlugSuffix(baseSlug);
+            if (!workspaceRepository.existsBySlugAndArchivedAtIsNull(candidate)) {
+                return candidate;
+            }
+        }
+        return appendSlugSuffix(baseSlug);
+    }
+
+    private String appendSlugSuffix(String baseSlug) {
+        int maxPrefixLength = MAX_SLUG_LENGTH - SLUG_SUFFIX_LENGTH - 1;
+        String prefix = baseSlug.length() <= maxPrefixLength
+                ? baseSlug
+                : baseSlug.substring(0, maxPrefixLength).replaceAll("-+$", "");
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, SLUG_SUFFIX_LENGTH);
+        return prefix.isBlank() ? suffix : prefix + "-" + suffix;
     }
 
     @Transactional(readOnly = true)
@@ -340,13 +398,17 @@ public class WorkspaceService {
                 ? workspace.getSlug()
                 : normalizeSlug(request.slug(), name);
         if (!slug.equals(workspace.getSlug())
-                && workspaceRepository.existsBySlugAndIdNot(slug, workspaceId)) {
+                && workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot(slug, workspaceId)) {
             throw new ConflictException("Workspace slug already exists");
         }
 
         workspace.setName(name);
         workspace.setSlug(slug);
-        workspace = workspaceRepository.save(workspace);
+        try {
+            workspace = workspaceRepository.save(workspace);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Workspace slug already exists");
+        }
         return toWorkspaceResponse(workspace, membership.getRole());
     }
 
@@ -736,15 +798,19 @@ public class WorkspaceService {
 
     private String normalizeSlug(String suppliedSlug, String name) {
         String source = suppliedSlug == null || suppliedSlug.isBlank() ? name : suppliedSlug.trim();
-        String slug = source.toLowerCase(Locale.ROOT)
+        String folded = Normalizer.normalize(source, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'd');
+        String slug = folded.toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-+", "")
                 .replaceAll("-+$", "");
         if (slug.isBlank()) {
             throw new IllegalArgumentException("Workspace slug must contain letters or digits");
         }
-        if (slug.length() > 100) {
-            slug = slug.substring(0, 100).replaceAll("-+$", "");
+        if (slug.length() > MAX_SLUG_LENGTH) {
+            slug = slug.substring(0, MAX_SLUG_LENGTH).replaceAll("-+$", "");
         }
         if (slug.isBlank()) {
             throw new IllegalArgumentException("Workspace slug must contain letters or digits");

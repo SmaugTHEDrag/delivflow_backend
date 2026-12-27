@@ -20,6 +20,7 @@ import com.example.delivflowbackend.user.repository.IUserRepository;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -35,6 +36,7 @@ import java.util.Objects;
 import java.util.regex.Pattern;
 
 @Service
+@ConditionalOnProperty(name = "app.auth.bff.enabled", havingValue = "true", matchIfMissing = true)
 @RequiredArgsConstructor
 public class AuthService {
 

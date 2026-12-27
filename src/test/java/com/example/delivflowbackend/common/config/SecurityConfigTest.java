@@ -4,8 +4,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.security.oauth2.core.OAuth2TokenValidator;
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 
@@ -15,13 +17,49 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class SecurityConfigTest {
 
     @Test
-    void jwtDecoderFailsClosedWhenAudiencesAreMissing() {
+    void jwtDecoderFailsClosedWhenAudiencesAreMissingAndRequired() {
         SecurityConfig config = new SecurityConfig(null, null);
 
         assertThatThrownBy(() ->
-                config.jwtDecoder("http://localhost:8180/realms/delivflow", ""))
+                config.jwtDecoder(
+                        "http://localhost:8180/realms/delivflow",
+                        "http://localhost:8180/realms/delivflow/protocol/openid-connect/certs",
+                        "",
+                        true,
+                        Duration.ofSeconds(3),
+                        Duration.ofSeconds(5)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("app.security.jwt.audiences");
+    }
+
+    @Test
+    void jwtDecoderBuildsLazilyWithJwkSetUriWithoutNetworkCall() {
+        SecurityConfig config = new SecurityConfig(null, null);
+
+        JwtDecoder decoder = config.jwtDecoder(
+                "https://unreachable.invalid",
+                "https://unreachable.invalid/.well-known/jwks.json",
+                "delivflow-api",
+                true,
+                Duration.ofSeconds(3),
+                Duration.ofSeconds(5));
+
+        assertThat(decoder).isNotNull();
+    }
+
+    @Test
+    void jwtDecoderAllowsEmptyAudiencesWhenRequireAudienceIsFalse() {
+        SecurityConfig config = new SecurityConfig(null, null);
+
+        JwtDecoder decoder = config.jwtDecoder(
+                "https://unreachable.invalid",
+                "https://unreachable.invalid/.well-known/jwks.json",
+                "",
+                false,
+                Duration.ofSeconds(3),
+                Duration.ofSeconds(5));
+
+        assertThat(decoder).isNotNull();
     }
 
     @Test

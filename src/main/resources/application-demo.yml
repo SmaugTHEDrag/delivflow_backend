@@ -1,0 +1,60 @@
+spring:
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          issuer-uri: ${OIDC_ISSUER_URI}
+          jwk-set-uri: ${OIDC_JWK_SET_URI}
+  datasource:
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      connection-timeout: 15000
+      idle-timeout: 120000
+      max-lifetime: 300000
+      keepalive-time: 60000
+  flyway:
+    connect-retries: 3
+  rabbitmq:
+    connection-timeout: 5s
+    listener:
+      simple:
+        auto-startup: ${RABBITMQ_LISTENER_AUTO_STARTUP:true}
+        missing-queues-fatal: false
+
+app:
+  auth:
+    bff:
+      enabled: false
+  security:
+    jwt:
+      jwk-set-uri: ${OIDC_JWK_SET_URI}
+      audiences: ${OIDC_EXPECTED_AUDIENCES:delivflow-api}
+      require-audience: ${OIDC_REQUIRE_AUDIENCE:true}
+      role-claim-path: ${OIDC_ROLE_CLAIM_PATH:roles}
+      principal-claim: ${OIDC_PRINCIPAL_CLAIM:email}
+      jwk-connect-timeout: ${JWT_JWK_CONNECT_TIMEOUT:3s}
+      jwk-read-timeout: ${JWT_JWK_READ_TIMEOUT:5s}
+  invitation-email:
+    outbox-poll-delay-ms: ${INVITATION_OUTBOX_POLL_DELAY_MS:15000}
+    consumer:
+      enabled: ${INVITATION_CONSUMER_ENABLED:true}
+    outbox-publisher:
+      enabled: ${INVITATION_OUTBOX_PUBLISHER_ENABLED:true}
+  cache:
+    project-templates:
+      enabled: ${PROJECT_TEMPLATE_CACHE_ENABLED:false}
+
+management:
+  health:
+    redis:
+      enabled: ${MANAGEMENT_HEALTH_REDIS_ENABLED:false}
+    rabbit:
+      enabled: ${MANAGEMENT_HEALTH_RABBIT_ENABLED:false}
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
