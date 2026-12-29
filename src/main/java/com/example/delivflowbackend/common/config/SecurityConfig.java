@@ -57,6 +57,9 @@ public class SecurityConfig {
     @Value("${app.auth.refresh-cookie.same-site:Lax}")
     private String sameSite;
 
+    @Value("${app.swagger.public-access:true}")
+    private boolean swaggerPublicAccess;
+
     @Bean
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
@@ -90,9 +93,13 @@ public class SecurityConfig {
                                 .requestMatchers(HttpMethod.GET, "/api/auth/csrf").permitAll();
                     }
                     auth.requestMatchers("/actuator/health", "/actuator/health/**").permitAll()
-                            .requestMatchers("/api/ping", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
-                            .permitAll()
-                            .anyRequest().authenticated();
+                            .requestMatchers("/api/ping").permitAll();
+                    if (swaggerPublicAccess) {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll();
+                    } else {
+                        auth.requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").denyAll();
+                    }
+                    auth.anyRequest().authenticated();
                 })
                 .exceptionHandling(exceptions -> exceptions
                         .defaultAuthenticationEntryPointFor(
