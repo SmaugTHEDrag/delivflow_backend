@@ -26,10 +26,14 @@ public class RateLimiter {
 
     private static final int LOGIN_IP_LIMIT = 30;
     private static final int LOGIN_ACCOUNT_IP_LIMIT = 5;
+    private static final int REGISTER_IP_LIMIT = 10;
+    private static final int GOOGLE_LOGIN_IP_LIMIT = 20;
     private static final int RESEND_IP_LIMIT = 10;
     private static final int RESEND_EMAIL_LIMIT = 3;
     private static final Duration LOGIN_IP_WINDOW = Duration.ofMinutes(15);
     private static final Duration LOGIN_ACCOUNT_IP_WINDOW = Duration.ofMinutes(30);
+    private static final Duration REGISTER_IP_WINDOW = Duration.ofMinutes(15);
+    private static final Duration GOOGLE_LOGIN_IP_WINDOW = Duration.ofMinutes(15);
     private static final Duration RESEND_IP_WINDOW = Duration.ofMinutes(10);
     private static final Duration RESEND_EMAIL_WINDOW = Duration.ofHours(1);
     private static final Duration CLEANUP_INTERVAL = Duration.ofMinutes(1);
@@ -68,6 +72,20 @@ public class RateLimiter {
         boolean emailAllowed = consume(
                 "resend-email:" + emailKey(email), RESEND_EMAIL_LIMIT, RESEND_EMAIL_WINDOW, now);
         return ipAllowed && emailAllowed;
+    }
+
+    public synchronized boolean checkRegistrationRate(String remoteAddress) {
+        Instant now = clock.instant();
+        cleanupExpired(now);
+        String ip = normalizeAddress(remoteAddress);
+        return consume("register-ip:" + ip, REGISTER_IP_LIMIT, REGISTER_IP_WINDOW, now);
+    }
+
+    public synchronized boolean checkGoogleLoginRate(String remoteAddress) {
+        Instant now = clock.instant();
+        cleanupExpired(now);
+        String ip = normalizeAddress(remoteAddress);
+        return consume("google-login-ip:" + ip, GOOGLE_LOGIN_IP_LIMIT, GOOGLE_LOGIN_IP_WINDOW, now);
     }
 
     public synchronized void resetLoginRate(String email, String remoteAddress) {

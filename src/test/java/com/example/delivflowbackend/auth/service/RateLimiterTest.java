@@ -71,6 +71,24 @@ class RateLimiterTest {
         assertThat(rateLimiter.checkVerificationResendRate("other@example.com", "192.0.2.50")).isFalse();
     }
 
+    @Test
+    void registrationThrottleLimitsPerSourceAddress() {
+        for (int attempt = 0; attempt < 10; attempt++) {
+            assertThat(rateLimiter.checkRegistrationRate("192.0.2.60")).isTrue();
+        }
+        assertThat(rateLimiter.checkRegistrationRate("192.0.2.60")).isFalse();
+        assertThat(rateLimiter.checkRegistrationRate("192.0.2.61")).isTrue();
+    }
+
+    @Test
+    void googleLoginThrottleLimitsPerSourceAddress() {
+        for (int attempt = 0; attempt < 20; attempt++) {
+            assertThat(rateLimiter.checkGoogleLoginRate("192.0.2.70")).isTrue();
+        }
+        assertThat(rateLimiter.checkGoogleLoginRate("192.0.2.70")).isFalse();
+        assertThat(rateLimiter.checkGoogleLoginRate("192.0.2.71")).isTrue();
+    }
+
     private static final class MutableClock extends Clock {
         private Instant instant;
 
