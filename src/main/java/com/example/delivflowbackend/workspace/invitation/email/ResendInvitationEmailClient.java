@@ -1,7 +1,9 @@
 package com.example.delivflowbackend.workspace.invitation.email;
 
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -11,9 +13,14 @@ import java.util.Map;
 
 @Component
 public class ResendInvitationEmailClient {
+    private static final String HTML_TEMPLATE_PATH = "templates/workspace-invitation.html";
+    private static final String TEXT_TEMPLATE_PATH = "templates/workspace-invitation.txt";
+
     private final InvitationEmailProperties properties;
     private final JsonMapper jsonMapper;
-    private final RestClient.Builder restClientBuilder;
+    private final RestClient restClient;
+    private final String htmlTemplate;
+    private final String textTemplate;
 
     public ResendInvitationEmailClient(
             InvitationEmailProperties properties,
@@ -21,7 +28,11 @@ public class ResendInvitationEmailClient {
             RestClient.Builder restClientBuilder) {
         this.properties = properties;
         this.jsonMapper = jsonMapper;
-        this.restClientBuilder = restClientBuilder;
+        this.restClient = restClientBuilder
+                .baseUrl(properties.getResend().getBaseUrl())
+                .build();
+        this.htmlTemplate = loadTemplate(HTML_TEMPLATE_PATH);
+        this.textTemplate = loadTemplate(TEXT_TEMPLATE_PATH);
     }
 
     public String send(InvitationEmailEvent event) {
@@ -34,26 +45,33 @@ public class ResendInvitationEmailClient {
             throw new IllegalStateException("RESEND_FROM_EMAIL is not configured");
         }
 
-        String html = renderTemplate("templates/workspace-invitation.html", event);
-        String text = renderTemplate("templates/workspace-invitation.txt", event);
+        String html = renderHtmlTemplate(event);
+        String text = renderTextTemplate(event);
         Map<String, Object> request = Map.of(
                 "from", from,
                 "to", java.util.List.of(event.recipient()),
-                "subject", "Invitation to join " + event.workspaceName(),
+                "subject", "Invitation to join " + sanitizePlainText(event.workspaceName()),
                 "html", html,
                 "text", text);
 
-        RestClient restClient = restClientBuilder
-                .baseUrl(properties.getResend().getBaseUrl())
-                .build();
-        String response = restClient.post()
-                .uri("/emails")
-                .header("Authorization", "Bearer " + apiKey)
-                .header("Idempotency-Key", event.eventId())
-                .header("Content-Type", "application/json")
-                .body(request)
-                .retrieve()
-                .body(String.class);
+        String response;
+        try {
+            response = restClient.post()
+                    .uri("/emails")
+                    .header("Authorization", "Bearer " + apiKey)
+                    .header("Idempotency-Key", event.eventId())
+                    .header("Content-Type", "application/json")
+                    .body(request)
+                    .retrieve()
+                    .body(String.class);
+        } catch (HttpClientErrorException ex) {
+            HttpStatusCode status = ex.getStatusCode();
+            if (status.is4xxClientError() && status.value() != 429 && status.value() != 408) {
+                throw new PermanentEmailDeliveryException(
+                        "Resend rejected invitation email with HTTP " + status.value(), ex);
+            }
+            throw ex;
+        }
         try {
             JsonNode body = jsonMapper.readTree(response);
             JsonNode id = body.get("id");
@@ -66,28 +84,48 @@ public class ResendInvitationEmailClient {
         }
     }
 
-    private String renderTemplate(String resourcePath, InvitationEmailEvent event) {
+    private String loadTemplate(String resourcePath) {
         try {
-            String template = new String(
+            return new String(
                     new ClassPathResource(resourcePath).getInputStream().readAllBytes(),
                     StandardCharsets.UTF_8);
-            return template
-                    .replace("{workspaceName}", escape(event.workspaceName()))
-                    .replace("{role}", escape(event.invitedRole()))
-                    .replace("{expiresAt}", escape(event.expiresAt().toString()))
-                    .replace("{acceptUrl}", escape(event.acceptUrl()));
         } catch (Exception exception) {
             throw new IllegalStateException("Could not load email template " + resourcePath, exception);
         }
     }
 
-    private String escape(String value) {
+    private String renderHtmlTemplate(InvitationEmailEvent event) {
+        return htmlTemplate
+                .replace("{workspaceName}", escapeHtml(event.workspaceName()))
+                .replace("{role}", escapeHtml(event.invitedRole()))
+                .replace("{expiresAt}", escapeHtml(event.expiresAt().toString()))
+                .replace("{acceptUrl}", escapeHtml(event.acceptUrl()));
+    }
+
+    private String renderTextTemplate(InvitationEmailEvent event) {
+        return textTemplate
+                .replace("{workspaceName}", sanitizePlainText(event.workspaceName()))
+                .replace("{role}", sanitizePlainText(event.invitedRole()))
+                .replace("{expiresAt}", sanitizePlainText(event.expiresAt().toString()))
+                .replace("{acceptUrl}", sanitizePlainText(event.acceptUrl()));
+    }
+
+    private String escapeHtml(String value) {
         if (value == null) {
             return "";
         }
         return value
                 .replace("&", "&amp;")
                 .replace("<", "&lt;")
-                .replace(">", "&gt;");
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
+    private String sanitizePlainText(String value) {
+        if (value == null) {
+            return "";
+        }
+        return value.replace("\r", " ").replace("\n", " ");
     }
 }

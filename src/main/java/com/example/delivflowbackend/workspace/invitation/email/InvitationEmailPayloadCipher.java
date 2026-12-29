@@ -1,5 +1,7 @@
 package com.example.delivflowbackend.workspace.invitation.email;
 
+import jakarta.annotation.PostConstruct;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Cipher;
@@ -18,9 +20,29 @@ public class InvitationEmailPayloadCipher {
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final InvitationEmailProperties properties;
+    private final boolean failFastOnStartup;
+    private final boolean pipelineEnabled;
 
     public InvitationEmailPayloadCipher(InvitationEmailProperties properties) {
+        this(properties, false, false, false);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public InvitationEmailPayloadCipher(
+            InvitationEmailProperties properties,
+            @Value("${app.invitation-email.fail-fast-encryption-key:false}") boolean failFastOnStartup,
+            @Value("${app.invitation-email.outbox-publisher.enabled:true}") boolean outboxPublisherEnabled,
+            @Value("${app.invitation-email.consumer.enabled:true}") boolean consumerEnabled) {
         this.properties = properties;
+        this.failFastOnStartup = failFastOnStartup;
+        this.pipelineEnabled = outboxPublisherEnabled || consumerEnabled;
+    }
+
+    @PostConstruct
+    void validateStartupConfiguration() {
+        if (failFastOnStartup && pipelineEnabled) {
+            key();
+        }
     }
 
     public String encrypt(String plaintext) {

@@ -1,8 +1,7 @@
 package com.example.delivflowbackend.workspace.invitation.email;
 
-import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
-import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -14,12 +13,21 @@ import java.util.UUID;
 public interface InvitationEmailOutboxRepository extends JpaRepository<InvitationEmailOutbox, UUID> {
     Optional<InvitationEmailOutbox> findByEventId(String eventId);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(value = """
+            SELECT * FROM workspace_invitation_email_outbox
+            WHERE status IN ('PENDING', 'RETRY')
+              AND next_attempt_at <= :now
+            ORDER BY created_at ASC
+            LIMIT :limit
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    List<InvitationEmailOutbox> findReadyBatch(@Param("now") Instant now, @Param("limit") int limit);
+
+    @Modifying
     @Query("""
-            select e from InvitationEmailOutbox e
-            where e.status in ('PENDING', 'RETRY')
-              and e.nextAttemptAt <= :now
-            order by e.createdAt asc
+            delete from InvitationEmailOutbox e
+            where e.status in ('SENT', 'FAILED')
+              and e.updatedAt < :cutoff
             """)
-    List<InvitationEmailOutbox> findReady(@Param("now") Instant now);
+    int deleteCompletedBefore(@Param("cutoff") Instant cutoff);
 }
