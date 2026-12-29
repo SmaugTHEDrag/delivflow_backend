@@ -215,4 +215,50 @@ class InvoicePdfServiceTest {
                 null);
     }
 
+    @Test
+    void handlesUnsupportedUnicodeAndLongHeaderOrReferenceTextSafely() throws Exception {
+        InvoiceResponse invoice = new InvoiceResponse(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "INV-2026-000099",
+                InvoiceStatus.ISSUED,
+                LocalDate.of(2026, 12, 20),
+                LocalDate.of(2027, 1, 20),
+                "Dự án Thiết kế 🚀 — Launch milestone ✨",
+                "Công ty Cổ phần Thiết kế Sáng tạo & Truyền thông Số Việt Nam 🚀",
+                "Hệ thống Quản trị Giao nhận Sản phẩm Cho Khách hàng Doanh nghiệp Lớn",
+                "Nguyễn Minh Đức — Giám đốc Sản phẩm Khu vực Đông Nam Á",
+                "minh.duc.nguyen.enterprise.billing@very-long-client-domain.example.com",
+                UUID.randomUUID(),
+                Instant.parse("2026-12-20T00:00:00Z"),
+                Instant.parse("2026-12-20T00:00:00Z"),
+                Instant.parse("2026-12-20T00:00:00Z"),
+                null,
+                null,
+                List.of(item("Thiết kế UI 🚀", "Giao diện tiếng Việt & kiểm thử ✨", "1", "250000000.00", "250000000.00")),
+                new BigDecimal("250000000.00"),
+                new BigDecimal("250000000.00"),
+                new BigDecimal("100000000.00"),
+                new BigDecimal("150000000.00"),
+                InvoicePaymentStatus.PARTIALLY_PAID,
+                "VND");
+        String longReference = "VCB-FT26354981234567890-ENTERPRISE-RETAINER-PHASE-ONE-VIETCOMBANK-TRANSFER-REF-99999";
+        InvoicePaymentHistoryResponse history = history(List.of(
+                payment("2026-12-21", "100000000.00", "BANK_TRANSFER", longReference)));
+
+        byte[] pdf = service.generate(invoice, history);
+
+        assertThat(pdf).startsWith(new byte[]{0x25, 0x50, 0x44, 0x46});
+        try (PDDocument document = Loader.loadPDF(pdf)) {
+            String text = new PDFTextStripper().getText(document);
+            assertThat(text)
+                    .contains("INV-2026-000099")
+                    .contains("Nguyễn Minh Đức")
+                    .contains("Thiết kế UI")
+                    .contains("VCB-FT26354981234567890");
+        }
+    }
+
 }
