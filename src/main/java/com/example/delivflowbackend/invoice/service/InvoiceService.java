@@ -53,8 +53,17 @@ public class InvoiceService {
     private final ActivityLogRepository activityLogRepository;
     private final CurrentUserService currentUserService;
 
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    private static final int MAX_PAGE_SIZE = 100;
+
     @Transactional(readOnly = true)
     public List<InvoiceResponse> listInvoices(UUID workspaceId, UUID projectId) {
+        return listInvoices(workspaceId, projectId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<InvoiceResponse> listInvoices(
+            UUID workspaceId, UUID projectId, Integer page, Integer size) {
         User actor = currentUserService.getCurrentUser();
         Project project = requireInvoiceProjectContext(workspaceId, projectId);
         WorkspaceMember workspaceMember = workspaceMemberRepository
@@ -91,6 +100,16 @@ public class InvoiceService {
                 })
                 .toList();
         if (visibleInvoices.isEmpty()) return List.of();
+        if (page != null || size != null) {
+            int safePage = page == null || page < 0 ? 0 : page;
+            int safeSize = size == null || size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+            int fromIndex = safePage * safeSize;
+            if (fromIndex >= visibleInvoices.size()) {
+                return List.of();
+            }
+            visibleInvoices = visibleInvoices.subList(
+                    fromIndex, Math.min(fromIndex + safeSize, visibleInvoices.size()));
+        }
         java.util.Map<UUID, BigDecimal> amountsPaid = invoicePaymentRepository
                 .sumActiveByInvoiceIds(visibleInvoices.stream().map(Invoice::getId).toList())
                 .stream()
@@ -520,11 +539,17 @@ public class InvoiceService {
         if (unitPrice == null || unitPrice.compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException("Unit price must not be negative");
         }
-        if (unitPrice.scale() > 2 || unitPrice.precision() - unitPrice.scale() > 8) {
+        if (unitPrice.scale() > 2 || unitPrice.precision() - unitPrice.scale() > 13) {
             throw new IllegalArgumentException("Unit price exceeds the supported precision");
         }
-        if (unitPrice.compareTo(new BigDecimal("99999999.99")) > 0) {
+        BigDecimal maxUnitPrice = new BigDecimal("9999999999999.99");
+        if (unitPrice.compareTo(maxUnitPrice) > 0) {
             throw new IllegalArgumentException("Unit price exceeds the supported maximum");
+        }
+        BigDecimal maxTotal = new BigDecimal("99999999999999999.99");
+        BigDecimal lineTotal = InvoicePricingCalculator.calculateLineTotal(quantity, unitPrice);
+        if (lineTotal.compareTo(maxTotal) > 0) {
+            throw new IllegalArgumentException("Line total exceeds the supported maximum");
         }
     }
 
@@ -534,6 +559,9 @@ public class InvoiceService {
                 .map(InvoiceItem::getLineTotal)
                 .reduce(BigDecimal.ZERO.setScale(2), BigDecimal::add)
                 .setScale(2, RoundingMode.HALF_UP);
+        if (subtotal.compareTo(new BigDecimal("99999999999999999.99")) > 0) {
+            throw new IllegalArgumentException("Invoice total exceeds the supported maximum");
+        }
         invoice.setSubtotal(subtotal);
         invoice.setTotal(subtotal);
     }

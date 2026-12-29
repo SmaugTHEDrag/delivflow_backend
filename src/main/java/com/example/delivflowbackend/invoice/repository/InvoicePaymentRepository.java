@@ -2,6 +2,7 @@ package com.example.delivflowbackend.invoice.repository;
 
 import com.example.delivflowbackend.invoice.entity.InvoicePayment;
 import jakarta.persistence.LockModeType;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -19,6 +20,9 @@ public interface InvoicePaymentRepository extends JpaRepository<InvoicePayment, 
     }
 
     List<InvoicePayment> findByInvoiceIdOrderByPaymentDateDescCreatedAtDesc(UUID invoiceId);
+    List<InvoicePayment> findByInvoiceIdOrderByPaymentDateDescCreatedAtDesc(UUID invoiceId, Pageable pageable);
+    List<InvoicePayment> findByInvoiceIdAndReversedAtIsNullOrderByPaymentDateDescCreatedAtDesc(
+            UUID invoiceId, Pageable pageable);
 
     @Query("""
             select coalesce(sum(p.amount), 0)
