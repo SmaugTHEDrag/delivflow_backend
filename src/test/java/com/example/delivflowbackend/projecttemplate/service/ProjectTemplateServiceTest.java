@@ -104,8 +104,8 @@ class ProjectTemplateServiceTest {
     }
 
     @Test
-    void listAndGetRequireActiveWorkspaceMembership() {
-        arrangeWorkspace(WorkspaceRole.MEMBER);
+    void listAndGetRequireOwnerOrAdminRole() {
+        arrangeWorkspace(WorkspaceRole.ADMIN);
         ProjectTemplate template = template();
         when(projectTemplateRepository.findByWorkspaceIdAndDeletedAtIsNullOrderByCreatedAtDesc(
                 workspace.getId())).thenReturn(List.of(template));
@@ -115,11 +115,17 @@ class ProjectTemplateServiceTest {
         assertThat(service.listTemplates(workspace.getId())).hasSize(1);
         assertThat(service.getTemplate(workspace.getId(), template.getId()).id())
                 .isEqualTo(template.getId());
+
+        arrangeWorkspace(WorkspaceRole.MEMBER);
+        assertThatThrownBy(() -> service.listTemplates(workspace.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> service.getTemplate(workspace.getId(), template.getId()))
+                .isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
     void listCacheHitIsReturnedAfterWorkspaceAuthorization() {
-        arrangeWorkspace(WorkspaceRole.MEMBER);
+        arrangeWorkspace(WorkspaceRole.ADMIN);
         ProjectTemplateResponse cached = new ProjectTemplateResponse(
                 UUID.randomUUID(),
                 workspace.getId(),

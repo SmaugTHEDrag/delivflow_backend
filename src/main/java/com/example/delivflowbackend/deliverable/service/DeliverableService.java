@@ -194,14 +194,71 @@ public class DeliverableService {
         throw new ConflictException("Only draft or returned deliverables can be updated");
     }
 
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    private static final int MAX_PAGE_SIZE = 100;
+
     @Transactional(readOnly = true)
     public List<DeliverableResponse> listDeliverables(UUID workspaceId, UUID projectId) {
+        return listDeliverables(workspaceId, projectId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DeliverableResponse> listDeliverables(
+            UUID workspaceId, UUID projectId, Integer page, Integer size) {
         User actor = currentUserService.getCurrentUser();
         Project project = requireProjectAccess(workspaceId, projectId, actor);
-        return deliverableRepository.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
-                .filter(deliverable -> !isClientActor(project, actor)
-                        || deliverable.getStatus() != DeliverableStatus.DRAFT)
-                .map(deliverable -> toDeliverableResponse(deliverable, project, actor))
+        boolean clientActor = isClientActor(project, actor);
+        List<Deliverable> raw;
+        if (page == null && size == null) {
+            raw = deliverableRepository.findByProjectIdOrderByCreatedAtDesc(projectId);
+        } else if (clientActor) {
+            raw = deliverableRepository.findByProjectIdAndStatusNotOrderByCreatedAtDesc(
+                    projectId, DeliverableStatus.DRAFT, toPageRequest(page, size));
+        } else {
+            raw = deliverableRepository.findByProjectIdOrderByCreatedAtDesc(
+                    projectId, toPageRequest(page, size));
+        }
+        List<Deliverable> visible = raw.stream()
+                .filter(deliverable -> !clientActor || deliverable.getStatus() != DeliverableStatus.DRAFT)
+                .toList();
+        if (visible.isEmpty()) {
+            return List.of();
+        }
+
+        List<UUID> deliverableIds = visible.stream().map(Deliverable::getId).toList();
+        List<DeliverableVersion> allVersions =
+                versionRepository.findByDeliverableIdInOrderByVersionNoAsc(deliverableIds);
+        List<DeliverableVersion> visibleVersions = allVersions.stream()
+                .filter(version -> !clientActor || version.getStatus() != DeliverableVersionStatus.DRAFT)
+                .toList();
+        java.util.Map<UUID, Approval> approvalsByVersionId = visibleVersions.isEmpty()
+                ? java.util.Collections.emptyMap()
+                : approvalRepository.findByVersionIdIn(
+                                visibleVersions.stream().map(DeliverableVersion::getId).toList()).stream()
+                        .collect(java.util.stream.Collectors.toMap(
+                                approval -> approval.getVersion().getId(),
+                                java.util.function.Function.identity(),
+                                (first, second) -> first));
+        java.util.Map<UUID, List<DeliverableVersion>> versionsByDeliverableId = visibleVersions.stream()
+                .collect(java.util.stream.Collectors.groupingBy(version -> version.getDeliverable().getId()));
+
+        return visible.stream()
+                .map(deliverable -> {
+                    List<DeliverableVersionResponse> versionResponses = versionsByDeliverableId
+                            .getOrDefault(deliverable.getId(), List.of()).stream()
+                            .map(version -> toVersionResponse(version, approvalsByVersionId.get(version.getId())))
+                            .toList();
+                    return new DeliverableResponse(
+                            deliverable.getId(),
+                            deliverable.getProject().getId(),
+                            deliverable.getTitle(),
+                            deliverable.getDescription(),
+                            deliverable.getStatus().name(),
+                            deliverable.getCreatedBy().getId(),
+                            deliverable.getCreatedAt(),
+                            deliverable.getUpdatedAt(),
+                            versionResponses);
+                })
                 .toList();
     }
 
@@ -221,6 +278,7 @@ public class DeliverableService {
                                          UUID versionId, CreateCommentRequest request) {
         User actor = currentUserService.getCurrentUser();
         Project project = requireProjectAccess(workspaceId, projectId, actor);
+        requireActiveProject(project);
         Deliverable deliverable = findDeliverable(project, deliverableId);
         if (isClientActor(project, actor)
                 && deliverable.getStatus() == DeliverableStatus.DRAFT) {
@@ -291,6 +349,7 @@ public class DeliverableService {
                                       UUID versionId, DecisionRequest request) {
         User actor = currentUserService.getCurrentUser();
         Project project = requireProjectAccess(workspaceId, projectId, actor);
+        requireActiveProject(project);
         requireAuthorizedClient(project, actor);
         Deliverable deliverable = findDeliverable(project, deliverableId);
         if (deliverable.getStatus() == DeliverableStatus.DRAFT) {
@@ -352,22 +411,29 @@ public class DeliverableService {
 
     @Transactional(readOnly = true)
     public List<ActivityResponse> listActivity(UUID workspaceId, UUID projectId) {
+        return listActivity(workspaceId, projectId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ActivityResponse> listActivity(
+            UUID workspaceId, UUID projectId, Integer page, Integer size) {
         User actor = currentUserService.getCurrentUser();
         Project project = requireProjectAccess(workspaceId, projectId, actor);
+        boolean clientActor = isClientActor(project, actor);
         java.util.Set<UUID> draftDeliverableIds = java.util.Collections.emptySet();
-        if (isClientActor(project, actor)) {
+        if (clientActor) {
             draftDeliverableIds = deliverableRepository.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
                     .filter(deliverable -> deliverable.getStatus() == DeliverableStatus.DRAFT)
                     .map(Deliverable::getId)
                     .collect(java.util.stream.Collectors.toSet());
         }
         java.util.Set<UUID> hiddenDraftIds = draftDeliverableIds;
-        return activityLogRepository.findByProjectIdOrderByCreatedAtDesc(projectId).stream()
-                .filter(activity -> !isClientActor(project, actor)
-                        || (!"DELIVERABLE_CREATED".equals(activity.getAction())
-                        && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
-                        && !"PAYMENT_RECORDED".equals(activity.getAction())
-                        && !"PAYMENT_REVERSED".equals(activity.getAction())
+        List<ActivityLog> logs = (page == null && size == null)
+                ? activityLogRepository.findByProjectIdOrderByCreatedAtDesc(projectId)
+                : activityLogRepository.findByProjectIdOrderByCreatedAtDesc(projectId, toPageRequest(page, size));
+        return logs.stream()
+                .filter(activity -> !clientActor
+                        || (!isClientHiddenActivity(activity)
                         && !isPrivateRevisionActivity(project, activity)
                         && !("DELIVERABLE".equals(activity.getEntityType())
                         && activity.getEntityId() != null
@@ -387,8 +453,16 @@ public class DeliverableService {
 
     @Transactional(readOnly = true)
     public List<NotificationResponse> listNotifications() {
+        return listNotifications(null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<NotificationResponse> listNotifications(Integer page, Integer size) {
         User actor = currentUserService.getCurrentUser();
-        return notificationRepository.findByUserIdOrderByCreatedAtDesc(actor.getId()).stream()
+        List<Notification> notifications = (page == null && size == null)
+                ? notificationRepository.findByUserIdOrderByCreatedAtDesc(actor.getId())
+                : notificationRepository.findByUserIdOrderByCreatedAtDesc(actor.getId(), toPageRequest(page, size));
+        return notifications.stream()
                 .map(this::toNotificationResponse)
                 .toList();
     }
@@ -416,23 +490,37 @@ public class DeliverableService {
     @Transactional
     public void markAllNotificationsRead() {
         User actor = currentUserService.getCurrentUser();
-        Instant now = Instant.now();
-        for (Notification notification : notificationRepository.findByUserIdOrderByCreatedAtDesc(actor.getId())) {
-            if (notification.getReadAt() == null) {
-                notification.setReadAt(now);
-                notification.setStatus(NotificationStatus.READ);
-            }
-        }
-        notificationRepository.saveAll(notificationRepository.findByUserIdOrderByCreatedAtDesc(actor.getId()));
+        notificationRepository.markAllReadForUser(actor.getId(), Instant.now(), NotificationStatus.READ);
+    }
+
+    private org.springframework.data.domain.PageRequest toPageRequest(Integer page, Integer size) {
+        int safePage = page == null || page < 0 ? 0 : page;
+        int safeSize = size == null || size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
+        return org.springframework.data.domain.PageRequest.of(safePage, safeSize);
     }
 
     public record NotificationSummary(long unreadCount) {}
+
+    private boolean isClientHiddenActivity(ActivityLog activity) {
+        String action = activity.getAction();
+        String entityType = activity.getEntityType();
+        if ("INVOICE".equals(entityType) || "INVOICE_PAYMENT".equals(entityType)) {
+            return true;
+        }
+        if (action == null) {
+            return false;
+        }
+        return "DELIVERABLE_CREATED".equals(action)
+                || "DELIVERABLE_REVISION_CREATED".equals(action)
+                || action.startsWith("INVOICE_")
+                || action.startsWith("PAYMENT_");
+    }
 
     private Project requireProjectAccess(UUID workspaceId, UUID projectId, User actor) {
         Workspace workspace = projectRepository.findById(projectId)
                 .map(Project::getWorkspace)
                 .orElseThrow(() -> new ResourceNotFoundException("Project not found"));
-        if (!workspace.getId().equals(workspaceId)) {
+        if (!workspace.getId().equals(workspaceId) || workspace.getArchivedAt() != null) {
             throw new ResourceNotFoundException("Project not found in this workspace");
         }
         WorkspaceMember workspaceMember = workspaceMemberRepository
@@ -648,6 +736,10 @@ public class DeliverableService {
 
     private DeliverableVersionResponse toVersionResponse(DeliverableVersion version) {
         Approval approval = approvalRepository.findByVersionId(version.getId()).orElse(null);
+        return toVersionResponse(version, approval);
+    }
+
+    private DeliverableVersionResponse toVersionResponse(DeliverableVersion version, Approval approval) {
         ApprovalResponse approvalResponse = approval == null ? null : new ApprovalResponse(
                 approval.getId(), approval.getDecidedBy().getId(), approval.getDecision().name(),
                 approval.getReason(), approval.getDecidedAt());

@@ -9,8 +9,10 @@ import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
 import com.example.delivflowbackend.project.service.ProjectCreationService;
+import com.example.delivflowbackend.deliverable.entity.ActivityLog;
 import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
 import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
+import java.util.Set;
 import com.example.delivflowbackend.invoice.repository.InvoiceRepository;
 import com.example.delivflowbackend.invoice.repository.InvoicePaymentRepository;
 import com.example.delivflowbackend.invoice.entity.Invoice;
@@ -667,9 +669,8 @@ class WorkspaceServiceTest {
     }
 
     @Test
-    void ownerAdminAndMemberCanReadWorkspaceStatistics() {
-        for (WorkspaceRole role : List.of(
-                WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.MEMBER)) {
+    void ownerAdminAndMemberCanReadWorkspaceStatisticsScopedByRole() {
+        for (WorkspaceRole role : List.of(WorkspaceRole.OWNER, WorkspaceRole.ADMIN)) {
             WorkspaceMember membership = ownerMembership();
             membership.setRole(role);
             reset(projectRepository);
@@ -681,7 +682,26 @@ class WorkspaceServiceTest {
             when(projectRepository.countByWorkspaceAndStatus(workspace.getId())).thenReturn(List.of());
 
             assertThat(service.getWorkspaceStatistics(workspace.getId()).totalProjects()).isZero();
+            verify(projectRepository).countByWorkspaceAndStatus(workspace.getId());
         }
+
+        WorkspaceMember regularMember = ownerMembership();
+        regularMember.setRole(WorkspaceRole.MEMBER);
+        reset(projectRepository);
+        Project assignedActive = Project.builder()
+                .id(UUID.randomUUID()).workspace(workspace).name("Assigned").status(ProjectStatus.ACTIVE).build();
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(regularMember));
+        when(projectRepository.findActiveAssignedProjects(workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(List.of(assignedActive));
+
+        var memberStats = service.getWorkspaceStatistics(workspace.getId());
+        assertThat(memberStats.totalProjects()).isEqualTo(1);
+        assertThat(memberStats.activeProjects()).isEqualTo(1);
+        verify(projectRepository, never()).countByWorkspaceAndStatus(any());
     }
 
     @Test
@@ -778,6 +798,50 @@ class WorkspaceServiceTest {
         assertThatThrownBy(() -> service.getWorkspaceActivity(workspace.getId()))
                 .isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(activityLogRepository);
+    }
+
+    @Test
+    void clientDeliverableInsightsAndWorkspaceActivityAreScopedToAssignedProjectsAndHideInvoices() {
+        WorkspaceMember member = ownerMembership();
+        member.setRole(WorkspaceRole.MEMBER);
+        Project assignedProject = Project.builder()
+                .id(UUID.randomUUID()).workspace(workspace).name("Client Project").status(ProjectStatus.ACTIVE).build();
+        ProjectMember clientMembership = ProjectMember.builder()
+                .project(assignedProject).user(user).role(ProjectRole.CLIENT).status(MembershipStatus.ACTIVE).build();
+
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(member));
+        when(projectMemberRepository.findWorkspaceProjectMemberships(workspace.getId(), user.getId()))
+                .thenReturn(List.of(clientMembership));
+        when(deliverableRepository.countByProjectIdInAndStatusExcludingDraft(
+                List.of(assignedProject.getId()), DeliverableStatus.DRAFT))
+                .thenReturn(List.<Object[]>of(new Object[]{DeliverableStatus.IN_REVIEW, 2L}));
+
+        var insights = service.getWorkspaceDeliverableInsights(workspace.getId());
+        assertThat(insights.totalDeliverables()).isEqualTo(2);
+        assertThat(insights.draftDeliverables()).isZero();
+        verify(deliverableRepository, never()).countByWorkspaceAndStatus(any());
+        verify(deliverableRepository, never()).countByWorkspaceAndStatusExcludingDraft(any(), any());
+
+        ActivityLog invoiceEvent = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(assignedProject)
+                .action("INVOICE_CREATED").entityType("INVOICE").entityId(UUID.randomUUID()).build();
+        ActivityLog submittedEvent = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(assignedProject)
+                .action("DELIVERABLE_SUBMITTED").entityType("DELIVERABLE").entityId(UUID.randomUUID()).build();
+        when(deliverableRepository.findByProjectIdInOrderByCreatedAtDesc(Set.of(assignedProject.getId())))
+                .thenReturn(List.of());
+        when(activityLogRepository.findByWorkspaceIdAndProjectIdInOrderByCreatedAtDesc(
+                eq(workspace.getId()), eq(List.of(assignedProject.getId())), any()))
+                .thenReturn(List.of(invoiceEvent, submittedEvent));
+
+        var activities = service.getWorkspaceActivity(workspace.getId());
+        assertThat(activities).hasSize(1);
+        assertThat(activities.getFirst().action()).isEqualTo("DELIVERABLE_SUBMITTED");
+        verify(activityLogRepository, never()).findByWorkspaceIdOrderByCreatedAtDesc(any(), any());
     }
 
     private WorkspaceMember ownerMembership() {

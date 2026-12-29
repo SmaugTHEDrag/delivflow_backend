@@ -55,6 +55,8 @@ class AuthServiceLoginTest {
     void setUp() {
         authService = new AuthService(keycloakAuthService, userRepository,
                 new RefreshTokenCookieService(true, "Lax"), rateLimiter, currentUserService);
+        lenient().when(rateLimiter.checkRegistrationRate(any())).thenReturn(true);
+        lenient().when(rateLimiter.checkGoogleLoginRate(any())).thenReturn(true);
     }
 
     @Test
@@ -169,6 +171,27 @@ class AuthServiceLoginTest {
         assertThat(result.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         assertThat(result.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).isNull();
         verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void registrationRejectsRateLimitedClientAddress() {
+        when(rateLimiter.checkRegistrationRate("198.51.100.12")).thenReturn(false);
+
+        ResponseEntity<?> result = authService.register(registerRequest(), "198.51.100.12");
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        verifyNoInteractions(keycloakAuthService, userRepository);
+    }
+
+    @Test
+    void googleLoginRejectsRateLimitedClientAddress() {
+        when(rateLimiter.checkGoogleLoginRate("198.51.100.13")).thenReturn(false);
+
+        ResponseEntity<?> result = authService.completeGoogleLogin(
+                new GoogleLoginExchangeRequest("code", "a".repeat(43), "nonce-value"), "198.51.100.13");
+
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        verifyNoInteractions(keycloakAuthService, currentUserService, userRepository);
     }
 
     @Test
@@ -322,7 +345,9 @@ class AuthServiceLoginTest {
     void reconciliationFindsVerifiedUsersWhenSyncRequestsWereLost() {
         User pending = pendingUser();
         when(userRepository.findAllEligibleForEmailVerificationReconciliation(
-                UserStatus.PENDING_VERIFICATION, UserStatus.ACTIVE))
+                UserStatus.PENDING_VERIFICATION,
+                UserStatus.ACTIVE,
+                org.springframework.data.domain.PageRequest.of(0, 50)))
                 .thenReturn(List.of(pending));
         when(userRepository.findByKeycloakId(SUBJECT)).thenReturn(Optional.of(pending));
         when(keycloakAuthService.isEmailVerifiedInKeycloak(SUBJECT)).thenReturn(true);
@@ -347,7 +372,9 @@ class AuthServiceLoginTest {
         pendingVerified.setEmailVerified(true);
 
         when(userRepository.findAllEligibleForEmailVerificationReconciliation(
-                UserStatus.PENDING_VERIFICATION, UserStatus.ACTIVE))
+                UserStatus.PENDING_VERIFICATION,
+                UserStatus.ACTIVE,
+                org.springframework.data.domain.PageRequest.of(0, 50)))
                 .thenReturn(List.of(activeUnverified, pendingVerified));
         when(userRepository.findByKeycloakId("active-unverified-id"))
                 .thenReturn(Optional.of(activeUnverified));

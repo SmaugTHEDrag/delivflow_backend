@@ -48,9 +48,15 @@ class InvoicePostgresIntegrityTest {
                         + "where table_name = 'invoices' and column_name = 'currency_code'",
                 String.class);
 
-        assertThat(flywayVersion).isEqualTo(16);
+        String unitPriceConstraintDef = jdbcTemplate.queryForObject(
+                "select pg_get_constraintdef(oid) from pg_constraint "
+                        + "where conname = 'ck_invoice_items_unit_price_limit'",
+                String.class);
+
+        assertThat(flywayVersion).isGreaterThanOrEqualTo(18);
         assertThat(currencyConstraints).isEqualTo(1);
         assertThat(paymentConstraints).isEqualTo(2);
         assertThat(currencyDefault).contains("VND");
+        assertThat(unitPriceConstraintDef).contains("9999999999999.99");
     }
 }

@@ -11,6 +11,5 @@ public record WorkspaceInvitationResponse(
         WorkspaceRole role,
         String status,
         Instant expiresAt,
-        Instant createdAt,
-        String invitationToken
+        Instant createdAt
 ) {}

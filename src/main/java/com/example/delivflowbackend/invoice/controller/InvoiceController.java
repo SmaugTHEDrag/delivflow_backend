@@ -40,8 +40,11 @@ public class InvoiceController {
 
     @GetMapping
     public List<InvoiceResponse> list(
-            @PathVariable UUID workspaceId, @PathVariable UUID projectId) {
-        return invoiceService.listInvoices(workspaceId, projectId);
+            @PathVariable UUID workspaceId, @PathVariable UUID projectId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return invoiceService.listInvoices(workspaceId, projectId,
+                page == null ? 0 : page, size == null ? 50 : size);
     }
 
     @PostMapping
@@ -147,8 +150,11 @@ public class InvoiceController {
     @GetMapping("/{invoiceId}/payments")
     public InvoicePaymentHistoryResponse listPayments(
             @PathVariable UUID workspaceId, @PathVariable UUID projectId,
-            @PathVariable UUID invoiceId) {
-        return invoicePaymentService.listPayments(workspaceId, projectId, invoiceId);
+            @PathVariable UUID invoiceId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return invoicePaymentService.listPayments(workspaceId, projectId, invoiceId,
+                page == null ? 0 : page, size == null ? 50 : size);
     }
 
     @PostMapping("/{invoiceId}/payments/{paymentId}/reverse")

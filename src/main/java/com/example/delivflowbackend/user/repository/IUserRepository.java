@@ -2,6 +2,7 @@ package com.example.delivflowbackend.user.repository;
 
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.entity.UserStatus;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
 import org.springframework.data.jpa.repository.Query;
@@ -26,4 +27,12 @@ public interface IUserRepository extends JpaRepository<User, UUID>, JpaSpecifica
     List<User> findAllEligibleForEmailVerificationReconciliation(
             @Param("pendingStatus") UserStatus pendingStatus,
             @Param("activeStatus") UserStatus activeStatus);
+
+    @Query("SELECT u FROM User u WHERE u.status = :pendingStatus "
+            + "OR (u.status = :activeStatus AND u.emailVerified = false) "
+            + "ORDER BY u.createdAt ASC")
+    List<User> findAllEligibleForEmailVerificationReconciliation(
+            @Param("pendingStatus") UserStatus pendingStatus,
+            @Param("activeStatus") UserStatus activeStatus,
+            Pageable pageable);
 }

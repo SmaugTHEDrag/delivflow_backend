@@ -7,6 +7,7 @@ import com.example.delivflowbackend.auth.dto.LoginRequest;
 import com.example.delivflowbackend.auth.dto.RegisterRequest;
 import com.example.delivflowbackend.auth.dto.UserResponse;
 import com.example.delivflowbackend.auth.service.AuthService;
+import com.example.delivflowbackend.auth.service.ClientIpResolver;
 import com.example.delivflowbackend.auth.service.RefreshTokenCookieService;
 import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.user.entity.User;
@@ -42,17 +43,22 @@ public class AuthController {
     private final AuthService authService;
     private final CurrentUserService currentUserService;
     private final CookieCsrfTokenRepository csrfTokenRepository;
+    private final ClientIpResolver clientIpResolver;
 
     @Operation(summary = "Register a new customer account")
     @PostMapping("/register")
-    public ResponseEntity<?> register(@Valid @RequestBody RegisterRequest request) {
-        return authService.register(request);
+    public ResponseEntity<?> register(
+            @Valid @RequestBody RegisterRequest request,
+            HttpServletRequest httpRequest) {
+        return authService.register(request, clientIpResolver.resolve(httpRequest));
     }
 
     @Operation(summary = "Resend the Keycloak email-verification link")
     @PostMapping("/resend-verification")
-    public ResponseEntity<?> resendVerification(@RequestParam String email) {
-        return authService.resendVerification(email);
+    public ResponseEntity<?> resendVerification(
+            @RequestParam String email,
+            HttpServletRequest httpRequest) {
+        return authService.resendVerification(email, clientIpResolver.resolve(httpRequest));
     }
 
     @Operation(summary = "Synchronize a verified Keycloak email into the local profile")
@@ -72,14 +78,18 @@ public class AuthController {
 
     @Operation(summary = "Login with email and password")
     @PostMapping("/login")
-    public ResponseEntity<?> login(@Valid @RequestBody LoginRequest request) {
-        return authService.login(request);
+    public ResponseEntity<?> login(
+            @Valid @RequestBody LoginRequest request,
+            HttpServletRequest httpRequest) {
+        return authService.login(request, clientIpResolver.resolve(httpRequest));
     }
 
     @Operation(summary = "Complete Google login using a Keycloak authorization code")
     @PostMapping("/google/exchange")
-    public ResponseEntity<?> completeGoogleLogin(@Valid @RequestBody GoogleLoginExchangeRequest request) {
-        return authService.completeGoogleLogin(request);
+    public ResponseEntity<?> completeGoogleLogin(
+            @Valid @RequestBody GoogleLoginExchangeRequest request,
+            HttpServletRequest httpRequest) {
+        return authService.completeGoogleLogin(request, clientIpResolver.resolve(httpRequest));
     }
 
     @Operation(summary = "Exchange the refresh-token cookie for a new access token")

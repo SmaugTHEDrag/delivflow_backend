@@ -18,8 +18,8 @@ public class UpdateInvoiceItemRequest {
     @DecimalMax(value = "999999999.999", inclusive = true)
     private BigDecimal quantity;
     @DecimalMin(value = "0", inclusive = true)
-    @Digits(integer = 8, fraction = 2)
-    @DecimalMax(value = "99999999.99", inclusive = true)
+    @Digits(integer = 13, fraction = 2)
+    @DecimalMax(value = "9999999999999.99", inclusive = true)
     private BigDecimal unitPrice;
     private boolean nameSet;
     private boolean descriptionSet;

@@ -7,6 +7,8 @@ public class InvitationEmailProperties {
     private String acceptUrlTemplate =
             "http://localhost:5173/invitations/accept/{token}";
     private long outboxPollDelayMs = 5000;
+    private int outboxBatchSize = 50;
+    private int outboxRetentionDays = 30;
     private String encryptionKey = "";
     private Resend resend = new Resend();
 
@@ -24,6 +26,22 @@ public class InvitationEmailProperties {
 
     public void setOutboxPollDelayMs(long outboxPollDelayMs) {
         this.outboxPollDelayMs = outboxPollDelayMs;
+    }
+
+    public int getOutboxBatchSize() {
+        return outboxBatchSize;
+    }
+
+    public void setOutboxBatchSize(int outboxBatchSize) {
+        this.outboxBatchSize = outboxBatchSize;
+    }
+
+    public int getOutboxRetentionDays() {
+        return outboxRetentionDays;
+    }
+
+    public void setOutboxRetentionDays(int outboxRetentionDays) {
+        this.outboxRetentionDays = outboxRetentionDays;
     }
 
     public String getEncryptionKey() {

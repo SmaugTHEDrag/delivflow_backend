@@ -20,8 +20,11 @@ public class DeliverableController {
 
     @GetMapping("/deliverables")
     public List<DeliverableResponse> listDeliverables(
-            @PathVariable UUID workspaceId, @PathVariable UUID projectId) {
-        return deliverableService.listDeliverables(workspaceId, projectId);
+            @PathVariable UUID workspaceId, @PathVariable UUID projectId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return deliverableService.listDeliverables(workspaceId, projectId,
+                page == null ? 0 : page, size == null ? 50 : size);
     }
 
     @PostMapping("/deliverables")
@@ -80,7 +83,10 @@ public class DeliverableController {
 
     @GetMapping("/activity")
     public List<ActivityResponse> listActivity(
-            @PathVariable UUID workspaceId, @PathVariable UUID projectId) {
-        return deliverableService.listActivity(workspaceId, projectId);
+            @PathVariable UUID workspaceId, @PathVariable UUID projectId,
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return deliverableService.listActivity(workspaceId, projectId,
+                page == null ? 0 : page, size == null ? 50 : size);
     }
 }
