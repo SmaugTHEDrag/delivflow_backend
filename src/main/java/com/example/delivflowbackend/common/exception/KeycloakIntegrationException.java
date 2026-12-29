@@ -2,8 +2,7 @@ package com.example.delivflowbackend.common.exception;
 
 /**
  * Thrown when Keycloak cannot be reached or answers with an unexpected error.
- * Answered with 502 - the internal Keycloak response is only logged, never
- * forwarded to the client.
+ * The internal Keycloak response is never forwarded to the client.
  */
 public class KeycloakIntegrationException extends RuntimeException {
 

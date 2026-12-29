@@ -11,6 +11,22 @@ import com.example.delivflowbackend.project.dto.UpdateProjectMemberRoleRequest;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
+import com.example.delivflowbackend.project.service.ProjectCreationService;
+import com.example.delivflowbackend.deliverable.entity.ActivityLog;
+import com.example.delivflowbackend.deliverable.entity.Notification;
+import com.example.delivflowbackend.deliverable.entity.NotificationChannel;
+import com.example.delivflowbackend.deliverable.entity.NotificationStatus;
+import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
+import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
+import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
+import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
+import com.example.delivflowbackend.deliverable.dto.ActivityResponse;
+import com.example.delivflowbackend.invoice.entity.Invoice;
+import com.example.delivflowbackend.invoice.entity.InvoicePaymentStatus;
+import com.example.delivflowbackend.invoice.entity.InvoiceStatus;
+import com.example.delivflowbackend.invoice.repository.InvoicePaymentRepository;
+import com.example.delivflowbackend.invoice.repository.InvoiceRepository;
+import com.example.delivflowbackend.invoice.service.InvoicePaymentCalculator;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -19,17 +35,30 @@ import com.example.delivflowbackend.workspace.dto.MemberResponse;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceMemberRoleRequest;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceRequest;
 import com.example.delivflowbackend.workspace.dto.WorkspaceResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceStatisticsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceDeliverableInsightsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceFinancialInsightsResponse;
 import com.example.delivflowbackend.workspace.entity.*;
 import com.example.delivflowbackend.workspace.repository.WorkspaceMemberRepository;
 import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.data.domain.PageRequest;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.Normalizer;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.stream.Stream;
 
@@ -42,23 +71,29 @@ public class WorkspaceService {
     private final ProjectMemberRepository projectMemberRepository;
     private final IUserRepository userRepository;
     private final CurrentUserService currentUserService;
+    private final ProjectCreationService projectCreationService;
+    private final ActivityLogRepository activityLogRepository;
+    private final NotificationRepository notificationRepository;
+    private final DeliverableRepository deliverableRepository;
+    private final InvoiceRepository invoiceRepository;
+    private final InvoicePaymentRepository invoicePaymentRepository;
+
+    private static final int MAX_SLUG_LENGTH = 100;
+    private static final int SLUG_SUFFIX_LENGTH = 6;
+    private static final int MAX_GENERATED_SLUG_RETRIES = 3;
 
     @Transactional
     public WorkspaceResponse createWorkspace(CreateWorkspaceRequest request) {
         User creator = currentUserService.getCurrentUser();
         String name = request.name().trim();
-        String slug = normalizeSlug(request.slug(), name);
+        boolean explicitSlug = request.slug() != null && !request.slug().isBlank();
+        String baseSlug = normalizeSlug(request.slug(), name);
 
-        if (workspaceRepository.existsBySlug(slug)) {
+        if (explicitSlug && workspaceRepository.existsBySlugAndArchivedAtIsNull(baseSlug)) {
             throw new ConflictException("Workspace slug already exists");
         }
 
-        Workspace workspace = Workspace.builder()
-                .name(name)
-                .slug(slug)
-                .owner(creator)
-                .build();
-        workspace = workspaceRepository.save(workspace);
+        Workspace workspace = saveWorkspaceWithSlug(creator, name, baseSlug, explicitSlug);
 
         WorkspaceMember membership = WorkspaceMember.builder()
                 .id(new WorkspaceMemberId(workspace.getId(), creator.getId()))
@@ -70,6 +105,62 @@ public class WorkspaceService {
                 .build();
         workspaceMemberRepository.save(membership);
         return toWorkspaceResponse(workspace, WorkspaceRole.OWNER);
+    }
+
+    private Workspace saveWorkspaceWithSlug(
+            User creator,
+            String name,
+            String baseSlug,
+            boolean explicitSlug) {
+        if (explicitSlug) {
+            try {
+                return workspaceRepository.save(Workspace.builder()
+                        .name(name)
+                        .slug(baseSlug)
+                        .owner(creator)
+                        .build());
+            } catch (DataIntegrityViolationException ex) {
+                throw new ConflictException("Workspace slug already exists");
+            }
+        }
+
+        for (int attempt = 0; attempt < MAX_GENERATED_SLUG_RETRIES; attempt++) {
+            String candidateSlug = attempt == 0
+                    ? resolveAvailableGeneratedSlug(baseSlug)
+                    : appendSlugSuffix(baseSlug);
+            try {
+                return workspaceRepository.save(Workspace.builder()
+                        .name(name)
+                        .slug(candidateSlug)
+                        .owner(creator)
+                        .build());
+            } catch (DataIntegrityViolationException ignored) {
+                // Retry with a fresh random suffix
+            }
+        }
+        throw new ConflictException("Workspace slug already exists");
+    }
+
+    private String resolveAvailableGeneratedSlug(String baseSlug) {
+        if (!workspaceRepository.existsBySlugAndArchivedAtIsNull(baseSlug)) {
+            return baseSlug;
+        }
+        for (int i = 0; i < MAX_GENERATED_SLUG_RETRIES; i++) {
+            String candidate = appendSlugSuffix(baseSlug);
+            if (!workspaceRepository.existsBySlugAndArchivedAtIsNull(candidate)) {
+                return candidate;
+            }
+        }
+        return appendSlugSuffix(baseSlug);
+    }
+
+    private String appendSlugSuffix(String baseSlug) {
+        int maxPrefixLength = MAX_SLUG_LENGTH - SLUG_SUFFIX_LENGTH - 1;
+        String prefix = baseSlug.length() <= maxPrefixLength
+                ? baseSlug
+                : baseSlug.substring(0, maxPrefixLength).replaceAll("-+$", "");
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, SLUG_SUFFIX_LENGTH);
+        return prefix.isBlank() ? suffix : prefix + "-" + suffix;
     }
 
     @Transactional(readOnly = true)
@@ -92,6 +183,203 @@ public class WorkspaceService {
         return toWorkspaceResponse(workspace, membership.getRole());
     }
 
+    @Transactional(readOnly = true)
+    public WorkspaceStatisticsResponse getWorkspaceStatistics(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        requireActiveWorkspaceMember(workspace, user);
+
+        long active = 0;
+        long completed = 0;
+        long onHold = 0;
+        long archived = 0;
+
+        for (Object[] row : projectRepository.countByWorkspaceAndStatus(workspaceId)) {
+            ProjectStatus status = (ProjectStatus) row[0];
+            long count = (Long) row[1];
+            switch (status) {
+                case ACTIVE -> active = count;
+                case COMPLETED -> completed = count;
+                case ON_HOLD -> onHold = count;
+                case ARCHIVED -> archived = count;
+            }
+        }
+
+        return new WorkspaceStatisticsResponse(
+                active + completed + onHold + archived,
+                active,
+                completed,
+                onHold,
+                archived);
+    }
+
+    @Transactional(readOnly = true)
+    public WorkspaceDeliverableInsightsResponse getWorkspaceDeliverableInsights(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
+
+        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
+                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, user.getId())
+                .stream()
+                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
+
+        List<Object[]> rows = clientActor
+                ? deliverableRepository.countByWorkspaceAndStatusExcludingDraft(
+                        workspaceId, DeliverableStatus.DRAFT)
+                : deliverableRepository.countByWorkspaceAndStatus(workspaceId);
+
+        long draft = 0;
+        long inReview = 0;
+        long changesRequested = 0;
+        long approved = 0;
+        long archived = 0;
+        for (Object[] row : rows) {
+            DeliverableStatus status = (DeliverableStatus) row[0];
+            long count = (Long) row[1];
+            switch (status) {
+                case DRAFT -> draft = count;
+                case IN_REVIEW -> inReview = count;
+                case CHANGES_REQUESTED -> changesRequested = count;
+                case APPROVED -> approved = count;
+                case ARCHIVED -> archived = count;
+            }
+        }
+
+        return new WorkspaceDeliverableInsightsResponse(
+                draft + inReview + changesRequested + approved + archived,
+                draft,
+                inReview,
+                changesRequested,
+                approved,
+                archived,
+                inReview);
+    }
+
+    @Transactional(readOnly = true)
+    public WorkspaceFinancialInsightsResponse getWorkspaceFinancialInsights(UUID workspaceId) {
+        User user = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
+        if (membership.getRole() != WorkspaceRole.OWNER
+                && membership.getRole() != WorkspaceRole.ADMIN) {
+            throw new AccessDeniedException("Only workspace owners or administrators can view financial insights");
+        }
+
+        List<Invoice> issuedInvoices = invoiceRepository.findByWorkspaceIdAndStatus(
+                workspaceId, InvoiceStatus.ISSUED);
+        Set<String> excludedCurrencies = new TreeSet<>();
+        List<Invoice> vndInvoices = new ArrayList<>();
+        for (Invoice invoice : issuedInvoices) {
+            if ("VND".equalsIgnoreCase(invoice.getCurrencyCode())) {
+                vndInvoices.add(invoice);
+            } else {
+                excludedCurrencies.add(
+                        invoice.getCurrencyCode() == null ? "UNKNOWN" : invoice.getCurrencyCode());
+            }
+        }
+
+        List<UUID> invoiceIds = vndInvoices.stream().map(Invoice::getId).toList();
+        java.util.Map<UUID, BigDecimal> paidByInvoice = new java.util.HashMap<>();
+        if (!invoiceIds.isEmpty()) {
+            for (InvoicePaymentRepository.InvoicePaymentTotal total
+                    : invoicePaymentRepository.sumActiveByInvoiceIds(invoiceIds)) {
+                paidByInvoice.put(total.getInvoiceId(),
+                        normalizeMoney(total.getAmountPaid()));
+            }
+        }
+
+        BigDecimal totalInvoiced = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal totalPaid = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal outstanding = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        long unpaid = 0;
+        long partiallyPaid = 0;
+        long paid = 0;
+        long overdue = 0;
+        LocalDate today = LocalDate.now();
+
+        for (Invoice invoice : vndInvoices) {
+            BigDecimal invoiceTotal = normalizeMoney(invoice.getTotal());
+            BigDecimal amountPaid = paidByInvoice.getOrDefault(
+                    invoice.getId(), BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP));
+            var summary = InvoicePaymentCalculator.summarize(
+                    InvoiceStatus.ISSUED, invoiceTotal, amountPaid);
+            InvoicePaymentStatus status = summary.paymentStatus();
+
+            totalInvoiced = totalInvoiced.add(invoiceTotal);
+            totalPaid = totalPaid.add(amountPaid);
+            outstanding = outstanding.add(summary.outstandingBalance());
+            if (status == InvoicePaymentStatus.UNPAID) unpaid++;
+            else if (status == InvoicePaymentStatus.PARTIALLY_PAID) partiallyPaid++;
+            else if (status == InvoicePaymentStatus.PAID) paid++;
+
+            if (invoice.getDueDate() != null
+                    && invoice.getDueDate().isBefore(today)
+                    && summary.outstandingBalance().compareTo(BigDecimal.ZERO) > 0) {
+                overdue++;
+            }
+        }
+
+        totalInvoiced = normalizeMoney(totalInvoiced);
+        totalPaid = normalizeMoney(totalPaid);
+        outstanding = normalizeMoney(outstanding);
+        return new WorkspaceFinancialInsightsResponse(
+                totalInvoiced,
+                totalPaid,
+                outstanding,
+                unpaid,
+                partiallyPaid,
+                paid,
+                overdue,
+                "VND",
+                !excludedCurrencies.isEmpty(),
+                List.copyOf(excludedCurrencies));
+    }
+
+    @Transactional(readOnly = true)
+    public List<ActivityResponse> getWorkspaceActivity(UUID workspaceId) {
+        User actor = currentUserService.getCurrentUser();
+        Workspace workspace = findWorkspace(workspaceId);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, actor);
+
+        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
+                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, actor.getId())
+                .stream()
+                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
+
+        Set<UUID> hiddenDraftIds = new HashSet<>();
+        if (clientActor) {
+            for (var deliverable : deliverableRepository.findByProjectWorkspaceIdOrderByCreatedAtDesc(workspaceId)) {
+                if (deliverable.getStatus() == DeliverableStatus.DRAFT) {
+                    hiddenDraftIds.add(deliverable.getId());
+                }
+            }
+        }
+
+        Set<UUID> privateDraftIds = hiddenDraftIds;
+        return activityLogRepository.findByWorkspaceIdOrderByCreatedAtDesc(
+                        workspaceId, PageRequest.of(0, 50)).stream()
+                .filter(activity -> !clientActor
+                        || (!"DELIVERABLE_CREATED".equals(activity.getAction())
+                        && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
+                        && !"PAYMENT_RECORDED".equals(activity.getAction())
+                        && !"PAYMENT_REVERSED".equals(activity.getAction())
+                        && !("DELIVERABLE".equals(activity.getEntityType())
+                        && activity.getEntityId() != null
+                        && privateDraftIds.contains(activity.getEntityId()))))
+                .map(activity -> new ActivityResponse(
+                        activity.getId(),
+                        activity.getUser() == null ? null : activity.getUser().getId(),
+                        activity.getUser() == null ? null : activityDisplayName(activity.getUser()),
+                        activity.getUser() == null ? null : activity.getUser().getAvatarUrl(),
+                        activity.getAction(),
+                        activity.getEntityType(),
+                        activity.getEntityId(),
+                        activity.getMetadata(),
+                        activity.getCreatedAt()))
+                .toList();
+    }
+
     @Transactional
     public WorkspaceResponse updateWorkspace(UUID workspaceId, UpdateWorkspaceRequest request) {
         User user = currentUserService.getCurrentUser();
@@ -110,13 +398,17 @@ public class WorkspaceService {
                 ? workspace.getSlug()
                 : normalizeSlug(request.slug(), name);
         if (!slug.equals(workspace.getSlug())
-                && workspaceRepository.existsBySlugAndIdNot(slug, workspaceId)) {
+                && workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot(slug, workspaceId)) {
             throw new ConflictException("Workspace slug already exists");
         }
 
         workspace.setName(name);
         workspace.setSlug(slug);
-        workspace = workspaceRepository.save(workspace);
+        try {
+            workspace = workspaceRepository.save(workspace);
+        } catch (DataIntegrityViolationException ex) {
+            throw new ConflictException("Workspace slug already exists");
+        }
         return toWorkspaceResponse(workspace, membership.getRole());
     }
 
@@ -134,32 +426,7 @@ public class WorkspaceService {
 
     @Transactional
     public ProjectResponse createProject(UUID workspaceId, CreateProjectRequest request) {
-        User creator = currentUserService.getCurrentUser();
-        Workspace workspace = findWorkspace(workspaceId);
-        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, creator);
-        if (membership.getRole() != WorkspaceRole.OWNER) {
-            throw new AccessDeniedException("Only workspace owners can create projects");
-        }
-
-        Project project = Project.builder()
-                .workspace(workspace)
-                .name(request.name().trim())
-                .description(request.description() == null ? null : request.description().trim())
-                .status(ProjectStatus.ACTIVE)
-                .createdBy(creator)
-                .build();
-        project = projectRepository.save(project);
-
-        ProjectMember member = ProjectMember.builder()
-                .id(new ProjectMemberId(project.getId(), creator.getId()))
-                .project(project)
-                .user(creator)
-                .role(ProjectRole.ADMIN)
-                .status(MembershipStatus.ACTIVE)
-                .joinedAt(Instant.now())
-                .build();
-        projectMemberRepository.save(member);
-        return toProjectResponse(project);
+        return projectCreationService.createProject(workspaceId, request);
     }
 
     @Transactional(readOnly = true)
@@ -176,7 +443,7 @@ public class WorkspaceService {
             projects = projectRepository.findActiveAssignedProjects(
                     workspaceId, user.getId(), MembershipStatus.ACTIVE);
         }
-        return projects.stream().map(this::toProjectResponse).toList();
+        return projectCreationService.toProjectResponses(projects);
     }
 
     @Transactional(readOnly = true)
@@ -192,7 +459,7 @@ public class WorkspaceService {
                         projectId, user.getId(), MembershipStatus.ACTIVE).isEmpty()) {
             throw new AccessDeniedException("Project access denied");
         }
-        return toProjectResponse(project);
+        return projectCreationService.toProjectResponse(project);
     }
 
     @Transactional
@@ -219,7 +486,9 @@ public class WorkspaceService {
             String description = request.description().trim();
             project.setDescription(description.isEmpty() ? null : description);
         }
-        return toProjectResponse(projectRepository.save(project));
+        project = projectRepository.save(project);
+        recordActivity(user, project, "PROJECT_UPDATED", "PROJECT", project.getId(), "{}");
+        return projectCreationService.toProjectResponse(project);
     }
 
     @Transactional
@@ -231,6 +500,7 @@ public class WorkspaceService {
         requireProjectMemberManager(membership, project, user);
         project.setStatus(ProjectStatus.ARCHIVED);
         projectRepository.save(project);
+        recordActivity(user, project, "PROJECT_ARCHIVED", "PROJECT", project.getId(), "{}");
     }
 
     @Transactional(readOnly = true)
@@ -333,8 +603,14 @@ public class WorkspaceService {
     public List<MemberResponse> listProjectMembers(UUID workspaceId, UUID projectId) {
         User currentUser = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
-        requireActiveWorkspaceMember(workspace, currentUser);
+        WorkspaceMember workspaceMember = requireActiveWorkspaceMember(workspace, currentUser);
         Project project = findProjectInWorkspace(workspaceId, projectId);
+        if (workspaceMember.getRole() != WorkspaceRole.OWNER
+                && workspaceMember.getRole() != WorkspaceRole.ADMIN
+                && projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                        projectId, currentUser.getId(), MembershipStatus.ACTIVE).isEmpty()) {
+            throw new AccessDeniedException("Project access denied");
+        }
         return projectMemberRepository
                 .findByIdProjectIdAndStatusOrderByCreatedAtAsc(
                         project.getId(), MembershipStatus.ACTIVE)
@@ -382,6 +658,23 @@ public class WorkspaceService {
             membership.setJoinedAt(Instant.now());
         }
         membership = projectMemberRepository.save(membership);
+        recordActivity(currentUser, project, "PROJECT_MEMBER_ADDED", "PROJECT_MEMBER",
+                membership.getId().getUserId(),
+                "{\"role\":\"" + membership.getRole().name() + "\"}");
+        if (!membership.getUser().getId().equals(currentUser.getId())) {
+            notificationRepository.save(Notification.builder()
+                    .user(membership.getUser())
+                    .channel(NotificationChannel.IN_APP)
+                    .status(NotificationStatus.PENDING)
+                    .type("PROJECT_MEMBER_ADDED")
+                    .title("Added to project")
+                    .body("You were added to " + project.getName() + ".")
+                    .referenceType("PROJECT")
+                    .referenceId(project.getId())
+                    .workspaceId(workspaceId)
+                    .projectId(projectId)
+                    .build());
+        }
         return toMemberResponse(membership.getUser(), membership.getRole().name());
     }
 
@@ -417,6 +710,23 @@ public class WorkspaceService {
                         projectId, userId, MembershipStatus.ACTIVE)
                 .orElseThrow(() -> new ResourceNotFoundException("Project member not found"));
         projectMemberRepository.delete(target);
+        recordActivity(currentUser, project, "PROJECT_MEMBER_REMOVED", "PROJECT_MEMBER",
+                target.getUser().getId(), "{}");
+    }
+
+    private BigDecimal normalizeMoney(BigDecimal value) {
+        return value == null
+                ? BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP)
+                : value.setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private String activityDisplayName(User user) {
+        String fullName = Stream.of(user.getFirstName(), user.getLastName())
+                .filter(name -> name != null && !name.isBlank())
+                .collect(java.util.stream.Collectors.joining(" "));
+        if (!fullName.isBlank()) return fullName;
+        if (user.getUsername() != null && !user.getUsername().isBlank()) return user.getUsername();
+        return user.getEmail();
     }
 
     private Workspace findWorkspace(UUID workspaceId) {
@@ -488,15 +798,19 @@ public class WorkspaceService {
 
     private String normalizeSlug(String suppliedSlug, String name) {
         String source = suppliedSlug == null || suppliedSlug.isBlank() ? name : suppliedSlug.trim();
-        String slug = source.toLowerCase(Locale.ROOT)
+        String folded = Normalizer.normalize(source, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'd');
+        String slug = folded.toLowerCase(Locale.ROOT)
                 .replaceAll("[^a-z0-9]+", "-")
                 .replaceAll("^-+", "")
                 .replaceAll("-+$", "");
         if (slug.isBlank()) {
             throw new IllegalArgumentException("Workspace slug must contain letters or digits");
         }
-        if (slug.length() > 100) {
-            slug = slug.substring(0, 100).replaceAll("-+$", "");
+        if (slug.length() > MAX_SLUG_LENGTH) {
+            slug = slug.substring(0, MAX_SLUG_LENGTH).replaceAll("-+$", "");
         }
         if (slug.isBlank()) {
             throw new IllegalArgumentException("Workspace slug must contain letters or digits");
@@ -516,15 +830,17 @@ public class WorkspaceService {
                 workspace.getUpdatedAt());
     }
 
-    private ProjectResponse toProjectResponse(Project project) {
-        return new ProjectResponse(
-                project.getId(),
-                project.getWorkspace().getId(),
-                project.getName(),
-                project.getDescription(),
-                project.getStatus(),
-                project.getCreatedBy().getId(),
-                project.getCreatedAt(),
-                project.getUpdatedAt());
+    private void recordActivity(User actor, Project project, String action,
+                                String entityType, UUID entityId, String metadata) {
+        activityLogRepository.save(ActivityLog.builder()
+                .user(actor)
+                .workspace(project.getWorkspace())
+                .project(project)
+                .action(action)
+                .entityType(entityType)
+                .entityId(entityId)
+                .metadata(metadata)
+                .build());
     }
+
 }

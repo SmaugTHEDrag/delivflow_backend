@@ -11,6 +11,10 @@ import com.example.delivflowbackend.workspace.dto.MemberResponse;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceMemberRoleRequest;
 import com.example.delivflowbackend.workspace.dto.UpdateWorkspaceRequest;
 import com.example.delivflowbackend.workspace.dto.WorkspaceResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceStatisticsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceDeliverableInsightsResponse;
+import com.example.delivflowbackend.workspace.dto.WorkspaceFinancialInsightsResponse;
+import com.example.delivflowbackend.deliverable.dto.ActivityResponse;
 import com.example.delivflowbackend.workspace.service.WorkspaceService;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import jakarta.validation.Valid;
@@ -44,6 +48,28 @@ public class WorkspaceController {
     @GetMapping("/{workspaceId}")
     public WorkspaceResponse getWorkspace(@PathVariable UUID workspaceId) {
         return workspaceService.getWorkspace(workspaceId);
+    }
+
+    @GetMapping("/{workspaceId}/statistics")
+    public WorkspaceStatisticsResponse getWorkspaceStatistics(@PathVariable UUID workspaceId) {
+        return workspaceService.getWorkspaceStatistics(workspaceId);
+    }
+
+    @GetMapping("/{workspaceId}/deliverable-insights")
+    public WorkspaceDeliverableInsightsResponse getWorkspaceDeliverableInsights(
+            @PathVariable UUID workspaceId) {
+        return workspaceService.getWorkspaceDeliverableInsights(workspaceId);
+    }
+
+    @GetMapping("/{workspaceId}/financials")
+    public WorkspaceFinancialInsightsResponse getWorkspaceFinancialInsights(
+            @PathVariable UUID workspaceId) {
+        return workspaceService.getWorkspaceFinancialInsights(workspaceId);
+    }
+
+    @GetMapping("/{workspaceId}/activity")
+    public List<ActivityResponse> getWorkspaceActivity(@PathVariable UUID workspaceId) {
+        return workspaceService.getWorkspaceActivity(workspaceId);
     }
 
     @PatchMapping("/{workspaceId}")

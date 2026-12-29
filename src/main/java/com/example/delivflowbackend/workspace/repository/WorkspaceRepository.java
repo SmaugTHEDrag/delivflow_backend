@@ -10,9 +10,9 @@ import java.util.List;
 import java.util.UUID;
 
 public interface WorkspaceRepository extends JpaRepository<Workspace, UUID> {
-    boolean existsBySlug(String slug);
+    boolean existsBySlugAndArchivedAtIsNull(String slug);
 
-    boolean existsBySlugAndIdNot(String slug, UUID id);
+    boolean existsBySlugAndArchivedAtIsNullAndIdNot(String slug, UUID id);
 
     @Query("""
             select w from Workspace w

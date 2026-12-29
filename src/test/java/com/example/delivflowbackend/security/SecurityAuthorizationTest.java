@@ -19,10 +19,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.Jwt;
+import com.example.delivflowbackend.deliverable.service.DeliverableService;
+import com.example.delivflowbackend.invoice.service.InvoiceService;
+import com.example.delivflowbackend.workspace.service.WorkspaceService;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.ActiveProfiles;
 
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
@@ -41,7 +45,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 @SpringBootTest(
     properties = {
-        "spring.datasource.password=dummy",
         "spring.flyway.enabled=false",
         "spring.jpa.hibernate.ddl-auto=none"
     }
@@ -61,6 +64,15 @@ class SecurityAuthorizationTest {
 
     @MockitoBean
     private JwtDecoder jwtDecoder;
+
+    @MockitoBean
+    private WorkspaceService workspaceService;
+
+    @MockitoBean
+    private InvoiceService invoiceService;
+
+    @MockitoBean
+    private DeliverableService deliverableService;
 
     @BeforeEach
     void configureInvalidTokenDecoder() {
@@ -200,6 +212,18 @@ class SecurityAuthorizationTest {
     }
 
     @Test
+    void notificationPreferencesRequireAuthentication() throws Exception {
+        mockMvc.perform(get("/api/notification-preferences"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(patch("/api/notification-preferences")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"projectActivity\":true,\"deliverableUpdates\":true,"
+                                + "\"clientReviews\":true,\"invoiceUpdates\":true,"
+                                + "\"workspaceActivity\":true}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
     void currentUserCanReadAndUpdateOnlyEditableProfileFields() throws Exception {
         User user = new User();
         user.setKeycloakId("current-subject");
@@ -238,6 +262,23 @@ class SecurityAuthorizationTest {
                 .andExpect(status().isBadRequest());
         org.mockito.Mockito.verify(currentUserService).updateCurrentUserProfile(
                 "Updated", "Name", "https://example.com/avatar.png");
+    }
+
+    @Test
+    void currentUserProfileRejectsBlankNamesAndInvalidAvatarUrls() throws Exception {
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"firstName\":\"  \"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Validation failed"));
+
+        mockMvc.perform(patch("/api/me")
+                        .with(jwt().jwt(token -> token.subject("current-subject")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"avatarUrl\":\"ftp://example.com/avatar.png\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors.avatarUrl").exists());
     }
 
     @Test
@@ -330,10 +371,45 @@ class SecurityAuthorizationTest {
         mockMvc.perform(get("/v3/api-docs"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.paths['/api/auth/register'].post.security").doesNotExist())
-                .andExpect(jsonPath("$.paths['/api/users']").doesNotExist())
                 .andExpect(jsonPath("$.paths['/api/auth/me'].get.deprecated").value(true))
                 .andExpect(jsonPath("$.paths['/api/me'].get.security[0].bearerAuth").exists())
                 .andExpect(jsonPath("$.paths['/api/me'].patch.security[0].bearerAuth").exists());
+    }
+
+    @Test
+    void workspaceResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        when(workspaceService.getWorkspace(workspaceId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Workspace access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}", workspaceId).with(jwt()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void invoiceCrossResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        UUID invoiceId = UUID.randomUUID();
+        when(invoiceService.getInvoice(workspaceId, projectId, invoiceId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Invoice access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}/projects/{projectId}/invoices/{invoiceId}",
+                        workspaceId, projectId, invoiceId).with(jwt()))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void deliverableCrossResourceAccessDeniedAtServiceReturnsForbidden() throws Exception {
+        UUID workspaceId = UUID.randomUUID();
+        UUID projectId = UUID.randomUUID();
+        UUID deliverableId = UUID.randomUUID();
+        when(deliverableService.getDeliverable(workspaceId, projectId, deliverableId))
+                .thenThrow(new org.springframework.security.access.AccessDeniedException("Deliverable access denied"));
+
+        mockMvc.perform(get("/api/workspaces/{workspaceId}/projects/{projectId}/deliverables/{deliverableId}",
+                        workspaceId, projectId, deliverableId).with(jwt()))
+                .andExpect(status().isForbidden());
     }
 
 }

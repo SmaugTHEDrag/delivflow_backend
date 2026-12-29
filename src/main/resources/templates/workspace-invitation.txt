@@ -1,0 +1,5 @@
+You've been invited to {workspaceName}
+
+Your role will be {role}. This invitation expires at {expiresAt}.
+
+Accept invitation: {acceptUrl}

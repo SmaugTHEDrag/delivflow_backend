@@ -8,6 +8,15 @@ import com.example.delivflowbackend.project.dto.ProjectResponse;
 import com.example.delivflowbackend.project.entity.*;
 import com.example.delivflowbackend.project.repository.ProjectMemberRepository;
 import com.example.delivflowbackend.project.repository.ProjectRepository;
+import com.example.delivflowbackend.project.service.ProjectCreationService;
+import com.example.delivflowbackend.deliverable.repository.DeliverableRepository;
+import com.example.delivflowbackend.deliverable.entity.DeliverableStatus;
+import com.example.delivflowbackend.invoice.repository.InvoiceRepository;
+import com.example.delivflowbackend.invoice.repository.InvoicePaymentRepository;
+import com.example.delivflowbackend.invoice.entity.Invoice;
+import com.example.delivflowbackend.invoice.entity.InvoiceStatus;
+import com.example.delivflowbackend.deliverable.repository.ActivityLogRepository;
+import com.example.delivflowbackend.deliverable.repository.NotificationRepository;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.workspace.dto.CreateWorkspaceRequest;
@@ -18,6 +27,8 @@ import com.example.delivflowbackend.workspace.repository.WorkspaceRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -26,6 +37,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 
 import java.time.Instant;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -40,9 +52,15 @@ class WorkspaceServiceTest {
     @Mock private WorkspaceRepository workspaceRepository;
     @Mock private WorkspaceMemberRepository workspaceMemberRepository;
     @Mock private ProjectRepository projectRepository;
+    @Mock private DeliverableRepository deliverableRepository;
+    @Mock private ActivityLogRepository activityLogRepository;
+    @Mock private InvoiceRepository invoiceRepository;
+    @Mock private InvoicePaymentRepository invoicePaymentRepository;
     @Mock private ProjectMemberRepository projectMemberRepository;
     @Mock private IUserRepository userRepository;
     @Mock private CurrentUserService currentUserService;
+    @Mock private ProjectCreationService projectCreationService;
+    @Mock private NotificationRepository notificationRepository;
     @InjectMocks private WorkspaceService service;
 
     private User user;
@@ -64,12 +82,18 @@ class WorkspaceServiceTest {
                 .owner(user)
                 .createdAt(Instant.now())
                 .build();
+        lenient().when(projectCreationService.toProjectResponse(any(Project.class)))
+                .thenAnswer(invocation -> projectResponse(invocation.getArgument(0)));
+        lenient().when(projectCreationService.toProjectResponses(anyList()))
+                .thenAnswer(invocation -> invocation.<java.util.List<Project>>getArgument(0).stream()
+                        .map(project -> projectResponse(project))
+                        .toList());
     }
 
     @Test
     void workspaceCreationCreatesOwnerMembershipTransactionally() {
         when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.existsBySlug("acme")).thenReturn(false);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("acme")).thenReturn(false);
         when(workspaceRepository.save(any(Workspace.class))).thenReturn(workspace);
 
         WorkspaceResponse response = service.createWorkspace(
@@ -80,6 +104,64 @@ class WorkspaceServiceTest {
         verify(workspaceMemberRepository).save(captor.capture());
         assertThat(captor.getValue().getRole()).isEqualTo(WorkspaceRole.OWNER);
         assertThat(captor.getValue().getStatus()).isEqualTo(MembershipStatus.ACTIVE);
+    }
+
+    @Test
+    void generatedSlugAppendsUniqueSuffixWhenBaseSlugExists() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("sunrise-studio")).thenReturn(true);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull(argThat(s -> s != null && s.startsWith("sunrise-studio-"))))
+                .thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> {
+            Workspace saved = invocation.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            return saved;
+        });
+
+        WorkspaceResponse response = service.createWorkspace(
+                new CreateWorkspaceRequest("Sunrise Studio", null));
+
+        assertThat(response.slug()).matches("^sunrise-studio-[a-f0-9]{6}$");
+    }
+
+    @Test
+    void explicitDuplicateSlugStillThrowsConflict() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("sunrise-studio")).thenReturn(true);
+
+        assertThatThrownBy(() -> service.createWorkspace(
+                new CreateWorkspaceRequest("Sunrise Studio", "sunrise-studio")))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void unicodeWorkspaceNameFoldsDiacriticsAndVietnameseD() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("du-an-doi-a")).thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> {
+            Workspace saved = invocation.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            return saved;
+        });
+
+        WorkspaceResponse response = service.createWorkspace(
+                new CreateWorkspaceRequest("Dự án Đội A", null));
+
+        assertThat(response.slug()).isEqualTo("du-an-doi-a");
+    }
+
+    @Test
+    void generatedSlugRetriesOnDataIntegrityViolationThenThrowsConflict() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull(anyString())).thenReturn(false);
+        when(workspaceRepository.save(any(Workspace.class)))
+                .thenThrow(new DataIntegrityViolationException("uq_workspaces_slug_active"));
+
+        assertThatThrownBy(() -> service.createWorkspace(
+                new CreateWorkspaceRequest("Race Studio", null)))
+                .isInstanceOf(ConflictException.class);
+
+        verify(workspaceRepository, times(3)).save(any(Workspace.class));
     }
 
     @Test
@@ -112,39 +194,17 @@ class WorkspaceServiceTest {
     }
 
     @Test
-    void nonOwnerCannotCreateProject() {
-        WorkspaceMember member = ownerMembership();
-        member.setRole(WorkspaceRole.MEMBER);
-        when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
-        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
-                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(member));
-
-        assertThatThrownBy(() -> service.createProject(
-                workspace.getId(), new CreateProjectRequest("Website", "Launch")))
-                .isInstanceOf(AccessDeniedException.class);
-        verifyNoInteractions(projectRepository, projectMemberRepository);
-    }
-
-    @Test
-    void ownerCreatesProjectAndAgencyOwnerMembership() {
+    void createProjectDelegatesToProjectCreationService() {
         Project project = projectFor("Website");
-        when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
-        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
-                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
-                .thenReturn(Optional.of(ownerMembership()));
-        when(projectRepository.save(any(Project.class))).thenReturn(project);
+        CreateProjectRequest request = new CreateProjectRequest("Website", "Launch");
+        ProjectResponse expected = projectResponse(project);
+        when(projectCreationService.createProject(workspace.getId(), request)).thenReturn(expected);
 
         ProjectResponse response = service.createProject(
-                workspace.getId(), new CreateProjectRequest("Website", "Launch"));
+                workspace.getId(), request);
 
         assertThat(response.name()).isEqualTo("Website");
-        ArgumentCaptor<ProjectMember> captor = ArgumentCaptor.forClass(ProjectMember.class);
-        verify(projectMemberRepository).save(captor.capture());
-        assertThat(captor.getValue().getRole()).isEqualTo(ProjectRole.ADMIN);
-        assertThat(captor.getValue().getStatus()).isEqualTo(MembershipStatus.ACTIVE);
+        verify(projectCreationService).createProject(workspace.getId(), request);
     }
 
     @Test
@@ -273,7 +333,7 @@ class WorkspaceServiceTest {
                 workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
                 .thenReturn(Optional.of(ownerMembership()));
         when(workspaceRepository.save(any(Workspace.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(workspaceRepository.existsBySlugAndIdNot("acme-studio", workspace.getId()))
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot("acme-studio", workspace.getId()))
                 .thenReturn(false);
 
         WorkspaceResponse response = service.updateWorkspace(
@@ -292,7 +352,7 @@ class WorkspaceServiceTest {
         when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
                 workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
                 .thenReturn(Optional.of(ownerMembership()));
-        when(workspaceRepository.existsBySlugAndIdNot("other-workspace", workspace.getId()))
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNullAndIdNot("other-workspace", workspace.getId()))
                 .thenReturn(true);
 
         assertThatThrownBy(() -> service.updateWorkspace(
@@ -420,10 +480,76 @@ class WorkspaceServiceTest {
         assertThat(member.getRole()).isEqualTo(WorkspaceRole.MEMBER);
     }
 
+    @ParameterizedTest
+    @EnumSource(value = ProjectRole.class, names = {"ADMIN", "AGENCY_OWNER"})
+    void projectManagerRolesDoNotChangeWorkspaceRole(ProjectRole projectRole) {
+        Project project = projectFor("Website");
+        WorkspaceMember workspaceMember = ownerMembership();
+        workspaceMember.setRole(WorkspaceRole.MEMBER);
+        ProjectMember projectMember = ProjectMember.builder()
+                .id(new ProjectMemberId(project.getId(), user.getId()))
+                .project(project)
+                .user(user)
+                .role(projectRole)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(workspaceMember));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(projectMember));
+        when(projectRepository.save(any(Project.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        service.updateProject(workspace.getId(), project.getId(),
+                new com.example.delivflowbackend.project.dto.UpdateProjectRequest("Updated", null));
+
+        assertThat(workspaceMember.getRole()).isEqualTo(WorkspaceRole.MEMBER);
+    }
+
+    @Test
+    void removingWorkspaceMemberRevokesProjectMemberships() {
+        UUID targetUserId = UUID.randomUUID();
+        WorkspaceMember target = WorkspaceMember.builder()
+                .id(new WorkspaceMemberId(workspace.getId(), targetUserId))
+                .workspace(workspace)
+                .role(WorkspaceRole.MEMBER)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        User targetUser = new User();
+        targetUser.setId(targetUserId);
+        target.setUser(targetUser);
+        ProjectMember projectMember = ProjectMember.builder()
+                .id(new ProjectMemberId(UUID.randomUUID(), targetUserId))
+                .project(projectFor("Website"))
+                .user(targetUser)
+                .role(ProjectRole.MEMBER)
+                .status(MembershipStatus.ACTIVE)
+                .build();
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ownerMembership()));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), targetUserId, MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(target));
+        when(projectMemberRepository.findWorkspaceProjectMemberships(
+                workspace.getId(), targetUserId))
+                .thenReturn(List.of(projectMember));
+
+        service.removeWorkspaceMember(workspace.getId(), targetUserId);
+
+        verify(projectMemberRepository).delete(projectMember);
+    }
+
     @Test
     void membershipFailureRollsBackWorkspaceCreation() {
         when(currentUserService.getCurrentUser()).thenReturn(user);
-        when(workspaceRepository.existsBySlug("acme")).thenReturn(false);
+        when(workspaceRepository.existsBySlugAndArchivedAtIsNull("acme")).thenReturn(false);
         when(workspaceRepository.save(any(Workspace.class))).thenReturn(workspace);
         doThrow(new DataIntegrityViolationException("membership failure"))
                 .when(workspaceMemberRepository).save(any(WorkspaceMember.class));
@@ -449,6 +575,211 @@ class WorkspaceServiceTest {
                 .isInstanceOf(AccessDeniedException.class);
     }
 
+    @Test
+    void unassignedWorkspaceMemberCannotListProjectMembers() {
+        User member = new User();
+        member.setId(UUID.randomUUID());
+        member.setUsername("member");
+        Project project = projectFor("Private project");
+
+        when(currentUserService.getCurrentUser()).thenReturn(member);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), member.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(WorkspaceMember.builder()
+                        .workspace(workspace).user(member).role(WorkspaceRole.MEMBER)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), member.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.listProjectMembers(workspace.getId(), project.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void assignedProjectClientCanListProjectMembers() {
+        User client = new User();
+        client.setId(UUID.randomUUID());
+        client.setUsername("client");
+        Project project = projectFor("Client project");
+
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), client.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(WorkspaceMember.builder()
+                        .workspace(workspace).user(client).role(WorkspaceRole.MEMBER)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectRepository.findById(project.getId())).thenReturn(Optional.of(project));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                project.getId(), client.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(projectMemberRepository.findByIdProjectIdAndStatusOrderByCreatedAtAsc(
+                project.getId(), MembershipStatus.ACTIVE)).thenReturn(List.of());
+
+        assertThat(service.listProjectMembers(workspace.getId(), project.getId())).isEmpty();
+    }
+
+    @Test
+    void workspaceStatisticsCountEveryStatusAndStayScopedToWorkspace() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ownerMembership()));
+        when(projectRepository.countByWorkspaceAndStatus(workspace.getId()))
+                .thenReturn(List.of(
+                        new Object[]{ProjectStatus.ACTIVE, 3L},
+                        new Object[]{ProjectStatus.COMPLETED, 2L},
+                        new Object[]{ProjectStatus.ON_HOLD, 1L},
+                        new Object[]{ProjectStatus.ARCHIVED, 4L}));
+
+        var response = service.getWorkspaceStatistics(workspace.getId());
+
+        assertThat(response.totalProjects()).isEqualTo(10);
+        assertThat(response.activeProjects()).isEqualTo(3);
+        assertThat(response.completedProjects()).isEqualTo(2);
+        assertThat(response.onHoldProjects()).isEqualTo(1);
+        assertThat(response.archivedProjects()).isEqualTo(4);
+        verify(projectRepository).countByWorkspaceAndStatus(workspace.getId());
+    }
+
+    @Test
+    void emptyWorkspaceStatisticsReturnZeros() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ownerMembership()));
+        when(projectRepository.countByWorkspaceAndStatus(workspace.getId())).thenReturn(List.of());
+
+        var response = service.getWorkspaceStatistics(workspace.getId());
+
+        assertThat(response.totalProjects()).isZero();
+        assertThat(response.activeProjects()).isZero();
+        assertThat(response.completedProjects()).isZero();
+        assertThat(response.onHoldProjects()).isZero();
+        assertThat(response.archivedProjects()).isZero();
+    }
+
+    @Test
+    void ownerAdminAndMemberCanReadWorkspaceStatistics() {
+        for (WorkspaceRole role : List.of(
+                WorkspaceRole.OWNER, WorkspaceRole.ADMIN, WorkspaceRole.MEMBER)) {
+            WorkspaceMember membership = ownerMembership();
+            membership.setRole(role);
+            reset(projectRepository);
+            when(currentUserService.getCurrentUser()).thenReturn(user);
+            when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+            when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                    workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                    .thenReturn(Optional.of(membership));
+            when(projectRepository.countByWorkspaceAndStatus(workspace.getId())).thenReturn(List.of());
+
+            assertThat(service.getWorkspaceStatistics(workspace.getId()).totalProjects()).isZero();
+        }
+    }
+
+    @Test
+    void workspaceStatisticsRejectNonMemberAndInvalidWorkspace() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.getWorkspaceStatistics(workspace.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+        verify(projectRepository, never()).countByWorkspaceAndStatus(any());
+
+        UUID missingWorkspaceId = UUID.randomUUID();
+        when(workspaceRepository.findById(missingWorkspaceId)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.getWorkspaceStatistics(missingWorkspaceId))
+                .isInstanceOf(ResourceNotFoundException.class);
+    }
+
+    @Test
+    void deliverableInsightsCountStatusesWithoutLoadingEntities() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(ownerMembership()));
+        when(deliverableRepository.countByWorkspaceAndStatus(workspace.getId()))
+                .thenReturn(List.of(
+                        new Object[]{DeliverableStatus.DRAFT, 2L},
+                        new Object[]{DeliverableStatus.IN_REVIEW, 3L},
+                        new Object[]{DeliverableStatus.CHANGES_REQUESTED, 1L},
+                        new Object[]{DeliverableStatus.APPROVED, 4L},
+                        new Object[]{DeliverableStatus.ARCHIVED, 1L}));
+
+        var response = service.getWorkspaceDeliverableInsights(workspace.getId());
+
+        assertThat(response.totalDeliverables()).isEqualTo(11);
+        assertThat(response.pendingClientReviews()).isEqualTo(3);
+        assertThat(response.draftDeliverables()).isEqualTo(2);
+        verify(deliverableRepository).countByWorkspaceAndStatus(workspace.getId());
+    }
+
+    @Test
+    void financialInsightsRequireOwnerOrAdminAndCalculateIssuedVndOnly() {
+        WorkspaceMember member = ownerMembership();
+        member.setRole(WorkspaceRole.MEMBER);
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.of(member));
+
+        assertThatThrownBy(() -> service.getWorkspaceFinancialInsights(workspace.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(invoiceRepository, invoicePaymentRepository);
+
+        member.setRole(WorkspaceRole.ADMIN);
+        UUID invoiceId = UUID.randomUUID();
+        Invoice invoice = Invoice.builder()
+                .id(invoiceId)
+                .workspaceId(workspace.getId())
+                .status(InvoiceStatus.ISSUED)
+                .total(new BigDecimal("1000000.00"))
+                .currencyCode("VND")
+                .dueDate(java.time.LocalDate.now().minusDays(1))
+                .build();
+        InvoicePaymentRepository.InvoicePaymentTotal paymentTotal =
+                mock(InvoicePaymentRepository.InvoicePaymentTotal.class);
+        when(paymentTotal.getInvoiceId()).thenReturn(invoiceId);
+        when(paymentTotal.getAmountPaid()).thenReturn(new BigDecimal("400000.00"));
+        when(invoiceRepository.findByWorkspaceIdAndStatus(workspace.getId(), InvoiceStatus.ISSUED))
+                .thenReturn(List.of(invoice));
+        when(invoicePaymentRepository.sumActiveByInvoiceIds(List.of(invoiceId)))
+                .thenReturn(List.of(paymentTotal));
+
+        var response = service.getWorkspaceFinancialInsights(workspace.getId());
+
+        assertThat(response.totalInvoiced()).isEqualByComparingTo("1000000.00");
+        assertThat(response.totalPaid()).isEqualByComparingTo("400000.00");
+        assertThat(response.outstandingBalance()).isEqualByComparingTo("600000.00");
+        assertThat(response.partiallyPaidInvoiceCount()).isEqualTo(1);
+        assertThat(response.overdueInvoiceCount()).isEqualTo(1);
+    }
+
+    @Test
+    void workspaceActivityUsesLatestLimitAndMembershipAuthorization() {
+        when(currentUserService.getCurrentUser()).thenReturn(user);
+        when(workspaceRepository.findById(workspace.getId())).thenReturn(Optional.of(workspace));
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                workspace.getId(), user.getId(), MembershipStatus.ACTIVE))
+                .thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.getWorkspaceActivity(workspace.getId()))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(activityLogRepository);
+    }
+
     private WorkspaceMember ownerMembership() {
         return WorkspaceMember.builder()
                 .id(new WorkspaceMemberId(workspace.getId(), user.getId()))
@@ -469,5 +800,22 @@ class WorkspaceServiceTest {
                 .createdBy(user)
                 .createdAt(Instant.now())
                 .build();
+    }
+
+    private ProjectResponse projectResponse(Project project) {
+        return new ProjectResponse(
+                project.getId(),
+                project.getWorkspace().getId(),
+                project.getName(),
+                project.getDescription(),
+                project.getStatus(),
+                project.getCreatedBy().getId(),
+                project.getCreatedAt(),
+                project.getUpdatedAt(),
+                0,
+                0,
+                0,
+                0,
+                0);
     }
 }

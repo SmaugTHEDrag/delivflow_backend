@@ -18,7 +18,9 @@ import com.example.delivflowbackend.user.entity.User;
 import com.example.delivflowbackend.user.entity.UserStatus;
 import com.example.delivflowbackend.user.repository.IUserRepository;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -33,11 +35,12 @@ import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
-@Slf4j
 @Service
+@ConditionalOnProperty(name = "app.auth.bff.enabled", havingValue = "true", matchIfMissing = true)
 @RequiredArgsConstructor
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final String UNKNOWN_CLIENT_ADDRESS = "unknown";
     private static final String VERIFICATION_RESEND_ACKNOWLEDGEMENT =
             "If the account exists and requires verification, a verification email may be sent.";
@@ -120,7 +123,6 @@ public class AuthService {
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(AuthResponse.failure("The username or email is already in use"));
         } catch (KeycloakIntegrationException ex) {
-            log.error("Registration failed because Keycloak is unavailable");
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
                     .body(AuthResponse.failure("Registration is temporarily unavailable"));
         }
@@ -136,12 +138,9 @@ public class AuthService {
         try {
             userRepository.save(user);
         } catch (RuntimeException persistenceFailure) {
-            log.error("Could not persist the PostgreSQL profile for Keycloak user {}",
-                    identity.keycloakId(), persistenceFailure);
             try {
                 keycloakAuthService.deleteUser(identity.keycloakId());
-            } catch (RuntimeException cleanupFailure) {
-                log.error("Could not clean up Keycloak user {}", identity.keycloakId(), cleanupFailure);
+            } catch (RuntimeException ignored) {
             }
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(AuthResponse.failure("Registration could not be completed"));
@@ -184,8 +183,7 @@ public class AuthService {
                 return false;
             }
             return true;
-        } catch (KeycloakIntegrationException ex) {
-            log.warn("Could not verify current Keycloak email state for user {}", user.getKeycloakId());
+        } catch (KeycloakIntegrationException ignored) {
             return false;
         }
     }
@@ -199,9 +197,7 @@ public class AuthService {
             keycloakAuthService.sendVerificationEmail(user.getKeycloakId());
             return ResponseEntity.ok(AuthResponse.success(
                     "Verification email sent. Check your inbox.", null));
-        } catch (KeycloakIntegrationException emailFailure) {
-            log.warn("Verification email delivery failed for Keycloak user {}",
-                    user.getKeycloakId(), emailFailure);
+        } catch (KeycloakIntegrationException ignored) {
             return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(AuthResponse.failure(
                     "Verification email could not be sent. Your account is pending verification; please retry."));
         }
@@ -245,9 +241,7 @@ public class AuthService {
         for (User user : eligibleUsers) {
             try {
                 synchronizeEmailVerification(user.getKeycloakId());
-            } catch (KeycloakIntegrationException ex) {
-                log.warn("Email-verification reconciliation failed for Keycloak user {}",
-                        user.getKeycloakId(), ex);
+            } catch (KeycloakIntegrationException ignored) {
             }
         }
     }
@@ -310,7 +304,6 @@ public class AuthService {
         } catch (BadCredentialsException ex) {
             return unauthorized("Invalid email or password");
         } catch (KeycloakIntegrationException ex) {
-            log.error("Keycloak integration error during login");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(AuthResponse.failure("Authentication is temporarily unavailable"));
         }
@@ -319,6 +312,7 @@ public class AuthService {
     @Transactional
     public ResponseEntity<?> completeGoogleLogin(GoogleLoginExchangeRequest request) {
         if (request == null) {
+            log.warn("event=google_login_failed stage=complete_login reason=null_request");
             return unauthorized("Google sign in could not be completed");
         }
         try {
@@ -327,6 +321,8 @@ public class AuthService {
             User user = currentUserService.requireLocalUser(
                     keycloakAuthService.decodeValidatedAccessToken(tokens.accessToken()));
             if (user.getStatus() != UserStatus.ACTIVE || !Boolean.TRUE.equals(user.getEmailVerified())) {
+                log.warn("event=google_login_failed stage=local_profile reason=inactive_or_unverified_profile status={} emailVerified={}",
+                        user.getStatus(), Boolean.TRUE.equals(user.getEmailVerified()));
                 return unauthorized("Google sign in could not be completed");
             }
             user.setLastLoginAt(Instant.now());
@@ -337,9 +333,13 @@ public class AuthService {
                     .body(AuthTokenResponse.success(
                             "Login successful", tokens.toTokenResponse(), toUserResponse(user)));
         } catch (BadCredentialsException | AccessDeniedException ex) {
+            log.warn("event=google_login_failed stage=complete_login reason={} exceptionType={}",
+                    ex instanceof AccessDeniedException ? "local_profile_denied" : "credentials_rejected",
+                    ex.getClass().getSimpleName());
             return unauthorized("Google sign in could not be completed");
         } catch (KeycloakIntegrationException ex) {
-            log.error("Keycloak integration error during Google login");
+            log.warn("event=google_login_failed stage=complete_login reason=keycloak_integration_unavailable exceptionType={}",
+                    ex.getClass().getSimpleName());
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(AuthResponse.failure("Authentication is temporarily unavailable"));
         }
@@ -369,7 +369,6 @@ public class AuthService {
         } catch (BadCredentialsException ex) {
             return invalidRefreshToken();
         } catch (KeycloakIntegrationException ex) {
-            log.error("Keycloak integration error during token refresh");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .body(AuthResponse.failure("Authentication is temporarily unavailable"));
         }
@@ -380,7 +379,6 @@ public class AuthService {
         try {
             keycloakAuthService.logoutUser(refreshToken);
         } catch (KeycloakIntegrationException ex) {
-            log.warn("Keycloak logout could not be completed");
             SecurityContextHolder.clearContext();
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
                     .header(HttpHeaders.SET_COOKIE, refreshTokenCookieService.clear().toString())

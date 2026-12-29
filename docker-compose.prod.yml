@@ -1,0 +1,11 @@
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.0
+    command:
+      - start
+      - --http-enabled=true
+      - --hostname-strict=false
+    environment:
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_PORT: "9000"
+      KC_PROXY_HEADERS: xforwarded

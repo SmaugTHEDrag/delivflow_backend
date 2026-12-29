@@ -1,5 +1,9 @@
 # Keycloak email verification
 
+> Status: implemented source/configuration guidance. Production runtime,
+> SMTP delivery and target-realm compatibility require environment-specific
+> verification. Phase 11 overall remains PARTIALLY COMPLETED / BLOCKED.
+
 DelivFlow delegates verification email delivery and action-token creation to Keycloak. Spring Boot does not send verification email. A new local profile remains `PENDING_VERIFICATION` until the backend re-fetches the corresponding Keycloak user and confirms `emailVerified=true`.
 
 ## Keycloak Admin Console
@@ -15,7 +19,9 @@ DelivFlow delegates verification email delivery and action-token creation to Key
 
 The backend sends `PUT /admin/realms/{realm}/users/{id}/execute-actions-email` with the JSON body `["VERIFY_EMAIL"]`, plus `client_id`, `redirect_uri`, and `lifespan` query parameters.
 
-The `delivflow` email theme uses Keycloak's `executeActions.ftl` for this endpoint and retains Keycloak-generated action links and expiration formatting. Its login theme inherits from `keycloak.v2`, overrides `login-verify-email.ftl`, and customizes `info.ftl` only for VERIFY_EMAIL action-token confirmation and successful VERIFY_EMAIL completion; other info states retain Keycloak's default content. The current Docker Compose service uses the floating `latest` tag; the running Keycloak instance used as the template baseline is 26.8.0, so review these overrides against the deployed version when upgrading.
+The `delivflow` email theme uses Keycloak's `executeActions.ftl` for this endpoint and retains Keycloak-generated action links and expiration formatting. Its login theme inherits from `keycloak.v2`, overrides `login-verify-email.ftl`, and customizes `info.ftl` only for VERIFY_EMAIL action-token confirmation and successful VERIFY_EMAIL completion; other info states retain Keycloak's default content. The development Docker Compose service uses its configured image/tag; review
+the production override and target environment rather than assuming the
+development Compose configuration is production-ready.
 
 ## Sync and reconciliation
 

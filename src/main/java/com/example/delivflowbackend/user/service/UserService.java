@@ -16,7 +16,6 @@ import com.example.delivflowbackend.user.specification.UserSpecification;
 import com.example.delivflowbackend.common.util.EmailUtils;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -30,7 +29,6 @@ import org.springframework.stereotype.Service;
 @Service
 @Transactional
 @RequiredArgsConstructor
-@Slf4j
 public class UserService implements IUserService {
 
     private final IUserRepository userRepository;
@@ -70,15 +68,11 @@ public class UserService implements IUserService {
         User existingUser = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
 
+        userMapper.updateEntityFromDTO(userRequestDTO, existingUser);
+
         // email is normalized before every save
         if (userRequestDTO.getEmail() != null) {
             existingUser.setEmail(EmailUtils.normalizeEmail(userRequestDTO.getEmail()));
-        }
-        if (userRequestDTO.getDisplayName() != null) {
-            existingUser.setDisplayName(userRequestDTO.getDisplayName());
-        }
-        if (userRequestDTO.getAvatarUrl() != null) {
-            existingUser.setAvatarUrl(userRequestDTO.getAvatarUrl());
         }
         if (userRequestDTO.getStatus() != null) {
             UserStatus newStatus = UserStatus.valueOf(userRequestDTO.getStatus());

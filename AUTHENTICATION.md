@@ -1,5 +1,10 @@
 # Authentication API and frontend contract
 
+> This document is retained for its detailed historical/operational notes, but
+> [the backend authentication knowledge-base page](docs/authentication.md) is
+> the documentation index entry for current module status. Runtime and
+> production claims should be verified against source/configuration and tests.
+
 The backend uses stateless Spring Security OAuth2 Resource Server authentication.
 Keycloak authenticates credentials and owns password policy, email verification,
 access/refresh-token issuance, and refresh-session revocation. Protected backend
