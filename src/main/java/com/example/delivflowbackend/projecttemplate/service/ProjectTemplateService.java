@@ -65,7 +65,8 @@ public class ProjectTemplateService {
     public List<ProjectTemplateResponse> listTemplates(UUID workspaceId) {
         User actor = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
-        requireActiveWorkspaceMember(workspace, actor);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, actor);
+        requireTemplateManager(membership);
         java.util.Optional<List<ProjectTemplateResponse>> cached =
                 projectTemplateCacheService.getList(workspaceId);
         if (cached.isPresent()) {
@@ -85,7 +86,8 @@ public class ProjectTemplateService {
     public ProjectTemplateResponse getTemplate(UUID workspaceId, UUID templateId) {
         User actor = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
-        requireActiveWorkspaceMember(workspace, actor);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, actor);
+        requireTemplateManager(membership);
         java.util.Optional<ProjectTemplateResponse> cached =
                 projectTemplateCacheService.getItem(workspaceId, templateId);
         if (cached.isPresent()) {
