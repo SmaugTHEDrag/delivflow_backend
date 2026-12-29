@@ -24,8 +24,19 @@ jobs:
           java-version: "21"
           cache: maven
 
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
+
       - name: Run Maven test suite
         run: ./mvnw test
+
+      - name: Fail if Redis or RabbitMQ Testcontainers tests were skipped
+        shell: bash
+        run: |
+          if grep -qE 'skipped="[1-9][0-9]*"' target/surefire-reports/TEST-com.example.delivflowbackend.projecttemplate.cache.ProjectTemplateCacheRedisIntegrationTest.xml target/surefire-reports/TEST-com.example.delivflowbackend.workspace.invitation.email.InvitationEmailInfrastructureIntegrationTest.xml; then
+            echo "ERROR: Redis or RabbitMQ Testcontainers integration tests were silently skipped."
+            exit 1
+          fi
 
       - name: Upload Surefire reports
         if: failure()
@@ -72,8 +83,19 @@ jobs:
           java-version: "21"
           cache: maven
 
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
+
       - name: Run PostgreSQL-gated tests
-        run: ./mvnw test -Dtest=EmailVerificationPostgresIntegrationTest,GoogleLoginPostgresIntegrationTest,InvoicePostgresIntegrityTest,Phase11SqlCountTest
+        run: ./mvnw test -DfailIfNoTests=true -Dtest=EmailVerificationPostgresIntegrationTest,GoogleLoginPostgresIntegrationTest,InvoicePostgresIntegrityTest,WorkspaceInvitationPostgresIntegrationTest,Phase11SqlCountTest
+
+      - name: Fail if any PostgreSQL integration test was skipped
+        shell: bash
+        run: |
+          if grep -qE 'skipped="[1-9][0-9]*"' target/surefire-reports/TEST-*Postgres*Test.xml target/surefire-reports/TEST-com.example.delivflowbackend.performance.Phase11SqlCountTest.xml; then
+            echo "ERROR: One or more PostgreSQL integration tests were silently skipped."
+            exit 1
+          fi
 
       - name: Upload Surefire reports
         if: failure()
@@ -100,6 +122,9 @@ jobs:
           distribution: temurin
           java-version: "21"
           cache: maven
+
+      - name: Make Maven Wrapper executable
+        run: chmod +x mvnw
 
       - name: Package Spring Boot application
         run: ./mvnw clean package -DskipTests
