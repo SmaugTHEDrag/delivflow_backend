@@ -8,6 +8,7 @@ import com.example.delivflowbackend.user.entity.UserStatus;
 
 import java.time.Instant;
 import java.util.UUID;
+import com.example.delivflowbackend.auth.service.KeycloakAuthService;
 import com.example.delivflowbackend.common.exception.ResourceNotFoundException;
 import com.example.delivflowbackend.user.form.UserFilterForm;
 import com.example.delivflowbackend.user.mapper.UserMapper;
@@ -16,6 +17,7 @@ import com.example.delivflowbackend.user.specification.UserSpecification;
 import com.example.delivflowbackend.common.util.EmailUtils;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -34,6 +36,8 @@ public class UserService implements IUserService {
     private final IUserRepository userRepository;
 
     private final UserMapper userMapper;
+
+    private final ObjectProvider<KeycloakAuthService> keycloakAuthServiceProvider;
 
     // Get users with pagination and filter
     @Override
@@ -74,14 +78,27 @@ public class UserService implements IUserService {
         if (userRequestDTO.getEmail() != null) {
             existingUser.setEmail(EmailUtils.normalizeEmail(userRequestDTO.getEmail()));
         }
+        Boolean enabledSync = null;
         if (userRequestDTO.getStatus() != null) {
             UserStatus newStatus = UserStatus.valueOf(userRequestDTO.getStatus());
             existingUser.setStatus(newStatus);
             if (newStatus == UserStatus.DISABLED) {
                 existingUser.setDeactivatedAt(Instant.now());
+                enabledSync = Boolean.FALSE;
             } else {
                 existingUser.setDeactivatedAt(null);
+                enabledSync = Boolean.TRUE;
             }
+        }
+
+        KeycloakAuthService keycloakAuthService = keycloakAuthServiceProvider.getIfAvailable();
+        if (keycloakAuthService != null && existingUser.getKeycloakId() != null) {
+            keycloakAuthService.updateUserProfile(
+                    existingUser.getKeycloakId(),
+                    userRequestDTO.getEmail() != null ? existingUser.getEmail() : null,
+                    userRequestDTO.getDisplayName() != null ? existingUser.getFirstName() : null,
+                    userRequestDTO.getDisplayName() != null ? existingUser.getLastName() : null,
+                    enabledSync);
         }
 
         User updatedUser = userRepository.save(existingUser);
@@ -94,6 +111,11 @@ public class UserService implements IUserService {
     public void disableUser(UUID id) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
+
+        KeycloakAuthService keycloakAuthService = keycloakAuthServiceProvider.getIfAvailable();
+        if (keycloakAuthService != null && user.getKeycloakId() != null) {
+            keycloakAuthService.disableUser(user.getKeycloakId());
+        }
 
         user.setStatus(UserStatus.DISABLED);
         user.setDeactivatedAt(Instant.now());
