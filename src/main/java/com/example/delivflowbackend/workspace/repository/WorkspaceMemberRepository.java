@@ -19,4 +19,7 @@ public interface WorkspaceMemberRepository extends JpaRepository<WorkspaceMember
     long countByIdWorkspaceIdAndRoleAndStatus(
             UUID workspaceId, com.example.delivflowbackend.workspace.entity.WorkspaceRole role,
             MembershipStatus status);
+
+    boolean existsByIdWorkspaceIdAndUserEmailIgnoreCaseAndStatus(
+            UUID workspaceId, String email, MembershipStatus status);
 }
