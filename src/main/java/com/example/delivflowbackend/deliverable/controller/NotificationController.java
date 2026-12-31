@@ -19,8 +19,11 @@ public class NotificationController {
     private final DeliverableService deliverableService;
 
     @GetMapping
-    public List<NotificationResponse> listNotifications() {
-        return deliverableService.listNotifications();
+    public List<NotificationResponse> listNotifications(
+            @RequestParam(required = false) Integer page,
+            @RequestParam(required = false) Integer size) {
+        return deliverableService.listNotifications(
+                page == null ? 0 : page, size == null ? 50 : size);
     }
 
     @GetMapping("/summary")

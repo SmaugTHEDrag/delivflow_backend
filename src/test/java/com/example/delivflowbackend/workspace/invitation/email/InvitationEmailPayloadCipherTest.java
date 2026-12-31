@@ -70,4 +70,18 @@ class InvitationEmailPayloadCipherTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("INVITATION_EMAIL_ENCRYPTION_KEY");
     }
+
+    @Test
+    void failsFastOnStartupWhenProductionFailFastAndPipelineEnabled() {
+        InvitationEmailPayloadCipher cipher =
+                new InvitationEmailPayloadCipher(new InvitationEmailProperties(), true, true, false);
+
+        assertThatThrownBy(cipher::validateStartupConfiguration)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INVITATION_EMAIL_ENCRYPTION_KEY");
+
+        InvitationEmailProperties valid = new InvitationEmailProperties();
+        valid.setEncryptionKey(KEY);
+        new InvitationEmailPayloadCipher(valid, true, true, true).validateStartupConfiguration();
+    }
 }

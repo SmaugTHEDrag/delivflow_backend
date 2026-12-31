@@ -30,16 +30,37 @@ public class InvoicePaymentService {
     private final CurrentUserService currentUserService;
     private final InvoiceService invoiceService;
 
+    private static final int DEFAULT_PAGE_SIZE = 50;
+    private static final int MAX_PAGE_SIZE = 100;
+
     @Transactional(readOnly = true)
     public InvoicePaymentHistoryResponse listPayments(UUID workspaceId, UUID projectId, UUID invoiceId) {
+        return listPayments(workspaceId, projectId, invoiceId, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public InvoicePaymentHistoryResponse listPayments(
+            UUID workspaceId, UUID projectId, UUID invoiceId, Integer page, Integer size) {
         User actor = currentUserService.getCurrentUser();
         Project project = invoiceService.requireInvoiceProjectContext(workspaceId, projectId);
         Invoice invoice = invoiceService.findInvoice(workspaceId, projectId, invoiceId);
         invoiceService.requireInvoiceViewAccess(project, actor, invoice);
 
         boolean clientView = invoiceService.isClientInvoiceViewer(project, actor);
-        List<InvoicePaymentResponse> payments = invoicePaymentRepository
-                .findByInvoiceIdOrderByPaymentDateDescCreatedAtDesc(invoiceId).stream()
+        List<InvoicePayment> rawPayments;
+        if (page == null && size == null) {
+            rawPayments = invoicePaymentRepository.findByInvoiceIdOrderByPaymentDateDescCreatedAtDesc(invoiceId);
+        } else {
+            var pageRequest = org.springframework.data.domain.PageRequest.of(
+                    page == null || page < 0 ? 0 : page,
+                    size == null || size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE));
+            rawPayments = clientView
+                    ? invoicePaymentRepository.findByInvoiceIdAndReversedAtIsNullOrderByPaymentDateDescCreatedAtDesc(
+                            invoiceId, pageRequest)
+                    : invoicePaymentRepository.findByInvoiceIdOrderByPaymentDateDescCreatedAtDesc(
+                            invoiceId, pageRequest);
+        }
+        List<InvoicePaymentResponse> payments = rawPayments.stream()
                 .filter(payment -> !clientView || payment.getReversedAt() == null)
                 .map(payment -> toResponse(payment, !clientView))
                 .toList();

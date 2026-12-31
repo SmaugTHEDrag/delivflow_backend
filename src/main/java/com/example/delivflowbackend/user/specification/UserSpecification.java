@@ -22,10 +22,19 @@ public class UserSpecification {
                 predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("email")), value));
             }
 
-            // search by display name (LIKE, case-insensitive)
+            // search by display name (matches firstName, lastName, full name, or username)
             if (form.getDisplayNameSearch() != null && !form.getDisplayNameSearch().isEmpty()) {
-                String value = "%" + form.getDisplayNameSearch().toLowerCase() + "%";
-                predicates.add(criteriaBuilder.like(criteriaBuilder.lower(root.get("displayName")), value));
+                String value = "%" + form.getDisplayNameSearch().trim().toLowerCase() + "%";
+                var fullName = criteriaBuilder.concat(
+                        criteriaBuilder.concat(
+                                criteriaBuilder.coalesce(root.get("firstName"), ""),
+                                " "),
+                        criteriaBuilder.coalesce(root.get("lastName"), ""));
+                predicates.add(criteriaBuilder.or(
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("firstName")), value),
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("lastName")), value),
+                        criteriaBuilder.like(criteriaBuilder.lower(root.get("username")), value),
+                        criteriaBuilder.like(criteriaBuilder.lower(fullName), value)));
             }
 
             // search by status (exact match on the user_status enum)

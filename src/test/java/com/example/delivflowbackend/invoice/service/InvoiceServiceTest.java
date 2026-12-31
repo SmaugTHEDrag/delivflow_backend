@@ -414,6 +414,58 @@ class InvoiceServiceTest {
         verify(invoiceRepository, never()).save(any(Invoice.class));
     }
 
+    @Test
+    void acceptsLargeVndUnitPricesUpToDatabasePrecisionAndRejectsOverflow() {
+        Invoice draft = invoiceFor(client, InvoiceStatus.DRAFT);
+        draft.setCurrencyCode("VND");
+        when(invoiceRepository.findByIdForUpdate(draft.getId())).thenReturn(Optional.of(draft));
+        when(invoiceItemRepository.findMaxSortOrder(draft.getId())).thenReturn(0);
+        when(invoiceItemRepository.saveAndFlush(any(InvoiceItem.class))).thenAnswer(inv -> {
+            InvoiceItem saved = inv.getArgument(0);
+            saved.setId(UUID.randomUUID());
+            return saved;
+        });
+        when(invoiceItemRepository.findByInvoiceIdOrderBySortOrderAsc(draft.getId())).thenAnswer(inv ->
+                List.of(InvoiceItem.builder()
+                        .id(UUID.randomUUID())
+                        .invoice(draft)
+                        .name("Enterprise Retainer")
+                        .quantity(new BigDecimal("1.000"))
+                        .unitPrice(new BigDecimal("250000000.00"))
+                        .lineTotal(new BigDecimal("250000000.00"))
+                        .sortOrder(1)
+                        .build()));
+        when(invoiceRepository.saveAndFlush(draft)).thenReturn(draft);
+        when(invoicePaymentRepository.sumActiveByInvoiceId(draft.getId())).thenReturn(BigDecimal.ZERO);
+
+        InvoiceResponse largeVnd = service.addItem(
+                workspace.getId(), project.getId(), draft.getId(),
+                new AddInvoiceItemRequest("Enterprise Retainer", null,
+                        new BigDecimal("1"), new BigDecimal("250000000.00")));
+        assertThat(largeVnd.currencyCode()).isEqualTo("VND");
+        assertThat(largeVnd.total()).isEqualByComparingTo("250000000.00");
+
+        InvoiceResponse maxBoundary = service.addItem(
+                workspace.getId(), project.getId(), draft.getId(),
+                new AddInvoiceItemRequest("Max Boundary", null,
+                        new BigDecimal("1"), new BigDecimal("9999999999999.99")));
+        assertThat(maxBoundary).isNotNull();
+
+        assertThatThrownBy(() -> service.addItem(
+                workspace.getId(), project.getId(), draft.getId(),
+                new AddInvoiceItemRequest("Exceeds Precision", null,
+                        new BigDecimal("1"), new BigDecimal("10000000000000.00"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Unit price exceeds");
+
+        assertThatThrownBy(() -> service.addItem(
+                workspace.getId(), project.getId(), draft.getId(),
+                new AddInvoiceItemRequest("Line Total Overflow", null,
+                        new BigDecimal("999999999.999"), new BigDecimal("9999999999999.99"))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("Line total exceeds");
+    }
+
     private Invoice invoiceFor(User assignedClient, InvoiceStatus status) {
         return Invoice.builder()
                 .id(UUID.randomUUID())

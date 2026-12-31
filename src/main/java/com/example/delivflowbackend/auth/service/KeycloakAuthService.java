@@ -526,6 +526,60 @@ public class KeycloakAuthService {
         }
     }
 
+    /** Synchronize admin-driven profile or status updates to Keycloak. */
+    public void updateUserProfile(
+            String userId, String email, String firstName, String lastName, Boolean enabled) {
+        if (userId == null || userId.isBlank()) {
+            return;
+        }
+        String adminToken = getAdminToken();
+        Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        if (email != null && !email.isBlank()) {
+            payload.put("email", email);
+        }
+        if (firstName != null && !firstName.isBlank()) {
+            payload.put("firstName", firstName);
+        }
+        if (lastName != null && !lastName.isBlank()) {
+            payload.put("lastName", lastName);
+        }
+        if (enabled != null) {
+            payload.put("enabled", enabled);
+        }
+        if (payload.isEmpty()) {
+            return;
+        }
+        try {
+            restClient.put()
+                    .uri(properties.getAdminRealmsUrl() + "/{realm}/users/{userId}",
+                            properties.getRealm(), userId)
+                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(payload)
+                    .retrieve()
+                    .toBodilessEntity();
+            if (Boolean.FALSE.equals(enabled)) {
+                revokeAllUserSessions(adminToken, userId);
+            }
+        } catch (RuntimeException ex) {
+            throw new KeycloakIntegrationException("Keycloak user update failed", ex);
+        }
+    }
+
+    /** Disable a user in Keycloak and revoke all active sessions. */
+    public void disableUser(String userId) {
+        updateUserProfile(userId, null, null, null, Boolean.FALSE);
+    }
+
+    private void revokeAllUserSessions(String adminToken, String userId) {
+        restClient.post()
+                .uri(properties.getAdminRealmsUrl() + "/{realm}/users/{userId}/logout",
+                        properties.getRealm(), userId)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                .retrieve()
+                .toBodilessEntity();
+    }
+
     /** Obtain an admin access token using the backend service-account client. */
     private String getAdminToken() {
         requireBackendClientSecret();

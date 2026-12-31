@@ -187,21 +187,33 @@ public class WorkspaceService {
     public WorkspaceStatisticsResponse getWorkspaceStatistics(UUID workspaceId) {
         User user = currentUserService.getCurrentUser();
         Workspace workspace = findWorkspace(workspaceId);
-        requireActiveWorkspaceMember(workspace, user);
+        WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
 
         long active = 0;
         long completed = 0;
         long onHold = 0;
         long archived = 0;
 
-        for (Object[] row : projectRepository.countByWorkspaceAndStatus(workspaceId)) {
-            ProjectStatus status = (ProjectStatus) row[0];
-            long count = (Long) row[1];
-            switch (status) {
-                case ACTIVE -> active = count;
-                case COMPLETED -> completed = count;
-                case ON_HOLD -> onHold = count;
-                case ARCHIVED -> archived = count;
+        if (isWorkspaceManager(membership)) {
+            for (Object[] row : projectRepository.countByWorkspaceAndStatus(workspaceId)) {
+                ProjectStatus status = (ProjectStatus) row[0];
+                long count = (Long) row[1];
+                switch (status) {
+                    case ACTIVE -> active = count;
+                    case COMPLETED -> completed = count;
+                    case ON_HOLD -> onHold = count;
+                    case ARCHIVED -> archived = count;
+                }
+            }
+        } else {
+            for (Project project : projectRepository.findActiveAssignedProjects(
+                    workspaceId, user.getId(), MembershipStatus.ACTIVE)) {
+                switch (project.getStatus()) {
+                    case ACTIVE -> active++;
+                    case COMPLETED -> completed++;
+                    case ON_HOLD -> onHold++;
+                    case ARCHIVED -> archived++;
+                }
             }
         }
 
@@ -219,15 +231,27 @@ public class WorkspaceService {
         Workspace workspace = findWorkspace(workspaceId);
         WorkspaceMember membership = requireActiveWorkspaceMember(workspace, user);
 
-        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
-                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, user.getId())
-                .stream()
-                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
-
-        List<Object[]> rows = clientActor
-                ? deliverableRepository.countByWorkspaceAndStatusExcludingDraft(
-                        workspaceId, DeliverableStatus.DRAFT)
-                : deliverableRepository.countByWorkspaceAndStatus(workspaceId);
+        List<Object[]> rows = new ArrayList<>();
+        if (isWorkspaceManager(membership)) {
+            rows.addAll(deliverableRepository.countByWorkspaceAndStatus(workspaceId));
+        } else {
+            List<ProjectMember> activeMemberships = activeWorkspaceProjectMemberships(workspaceId, user.getId());
+            List<UUID> agencyProjectIds = activeMemberships.stream()
+                    .filter(pm -> pm.getRole() != ProjectRole.CLIENT)
+                    .map(pm -> pm.getProject().getId())
+                    .toList();
+            List<UUID> clientProjectIds = activeMemberships.stream()
+                    .filter(pm -> pm.getRole() == ProjectRole.CLIENT)
+                    .map(pm -> pm.getProject().getId())
+                    .toList();
+            if (!agencyProjectIds.isEmpty()) {
+                rows.addAll(deliverableRepository.countByProjectIdInAndStatus(agencyProjectIds));
+            }
+            if (!clientProjectIds.isEmpty()) {
+                rows.addAll(deliverableRepository.countByProjectIdInAndStatusExcludingDraft(
+                        clientProjectIds, DeliverableStatus.DRAFT));
+            }
+        }
 
         long draft = 0;
         long inReview = 0;
@@ -238,11 +262,11 @@ public class WorkspaceService {
             DeliverableStatus status = (DeliverableStatus) row[0];
             long count = (Long) row[1];
             switch (status) {
-                case DRAFT -> draft = count;
-                case IN_REVIEW -> inReview = count;
-                case CHANGES_REQUESTED -> changesRequested = count;
-                case APPROVED -> approved = count;
-                case ARCHIVED -> archived = count;
+                case DRAFT -> draft += count;
+                case IN_REVIEW -> inReview += count;
+                case CHANGES_REQUESTED -> changesRequested += count;
+                case APPROVED -> approved += count;
+                case ARCHIVED -> archived += count;
             }
         }
 
@@ -342,31 +366,50 @@ public class WorkspaceService {
         Workspace workspace = findWorkspace(workspaceId);
         WorkspaceMember membership = requireActiveWorkspaceMember(workspace, actor);
 
-        boolean clientActor = membership.getRole() == WorkspaceRole.MEMBER
-                && projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, actor.getId())
-                .stream()
-                .anyMatch(projectMember -> projectMember.getRole() == ProjectRole.CLIENT);
-
+        List<ActivityLog> activities;
+        Set<UUID> clientProjectIds = new HashSet<>();
         Set<UUID> hiddenDraftIds = new HashSet<>();
-        if (clientActor) {
-            for (var deliverable : deliverableRepository.findByProjectWorkspaceIdOrderByCreatedAtDesc(workspaceId)) {
-                if (deliverable.getStatus() == DeliverableStatus.DRAFT) {
-                    hiddenDraftIds.add(deliverable.getId());
+
+        if (isWorkspaceManager(membership)) {
+            activities = activityLogRepository.findByWorkspaceIdOrderByCreatedAtDesc(
+                    workspaceId, PageRequest.of(0, 50));
+        } else {
+            List<ProjectMember> activeMemberships = activeWorkspaceProjectMemberships(workspaceId, actor.getId());
+            List<UUID> authorizedProjectIds = activeMemberships.stream()
+                    .map(pm -> pm.getProject().getId())
+                    .toList();
+            if (authorizedProjectIds.isEmpty()) {
+                return List.of();
+            }
+            for (ProjectMember pm : activeMemberships) {
+                if (pm.getRole() == ProjectRole.CLIENT) {
+                    clientProjectIds.add(pm.getProject().getId());
                 }
             }
+            if (!clientProjectIds.isEmpty()) {
+                for (var deliverable : deliverableRepository.findByProjectIdInOrderByCreatedAtDesc(clientProjectIds)) {
+                    if (deliverable.getStatus() == DeliverableStatus.DRAFT) {
+                        hiddenDraftIds.add(deliverable.getId());
+                    }
+                }
+            }
+            activities = activityLogRepository.findByWorkspaceIdAndProjectIdInOrderByCreatedAtDesc(
+                    workspaceId, authorizedProjectIds, PageRequest.of(0, 50));
         }
 
+        Set<UUID> clientScopedProjects = clientProjectIds;
         Set<UUID> privateDraftIds = hiddenDraftIds;
-        return activityLogRepository.findByWorkspaceIdOrderByCreatedAtDesc(
-                        workspaceId, PageRequest.of(0, 50)).stream()
-                .filter(activity -> !clientActor
-                        || (!"DELIVERABLE_CREATED".equals(activity.getAction())
-                        && !"DELIVERABLE_REVISION_CREATED".equals(activity.getAction())
-                        && !"PAYMENT_RECORDED".equals(activity.getAction())
-                        && !"PAYMENT_REVERSED".equals(activity.getAction())
-                        && !("DELIVERABLE".equals(activity.getEntityType())
-                        && activity.getEntityId() != null
-                        && privateDraftIds.contains(activity.getEntityId()))))
+        return activities.stream()
+                .filter(activity -> {
+                    UUID activityProjectId = activity.getProject() == null ? null : activity.getProject().getId();
+                    if (activityProjectId == null || !clientScopedProjects.contains(activityProjectId)) {
+                        return true;
+                    }
+                    return !isClientHiddenActivity(activity)
+                            && !("DELIVERABLE".equals(activity.getEntityType())
+                            && activity.getEntityId() != null
+                            && privateDraftIds.contains(activity.getEntityId()));
+                })
                 .map(activity -> new ActivityResponse(
                         activity.getId(),
                         activity.getUser() == null ? null : activity.getUser().getId(),
@@ -378,6 +421,31 @@ public class WorkspaceService {
                         activity.getMetadata(),
                         activity.getCreatedAt()))
                 .toList();
+    }
+
+    private boolean isWorkspaceManager(WorkspaceMember membership) {
+        return membership.getRole() == WorkspaceRole.OWNER || membership.getRole() == WorkspaceRole.ADMIN;
+    }
+
+    private List<ProjectMember> activeWorkspaceProjectMemberships(UUID workspaceId, UUID userId) {
+        return projectMemberRepository.findWorkspaceProjectMemberships(workspaceId, userId).stream()
+                .filter(pm -> pm.getStatus() == MembershipStatus.ACTIVE && pm.getProject() != null)
+                .toList();
+    }
+
+    private boolean isClientHiddenActivity(ActivityLog activity) {
+        String action = activity.getAction();
+        String entityType = activity.getEntityType();
+        if ("INVOICE".equals(entityType) || "INVOICE_PAYMENT".equals(entityType)) {
+            return true;
+        }
+        if (action == null) {
+            return false;
+        }
+        return "DELIVERABLE_CREATED".equals(action)
+                || "DELIVERABLE_REVISION_CREATED".equals(action)
+                || action.startsWith("INVOICE_")
+                || action.startsWith("PAYMENT_");
     }
 
     @Transactional

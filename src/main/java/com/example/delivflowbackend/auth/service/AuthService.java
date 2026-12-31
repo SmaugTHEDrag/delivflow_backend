@@ -92,6 +92,10 @@ public class AuthService {
             return ResponseEntity.badRequest()
                     .body(AuthResponse.failure("Registration details or password do not meet the requirements"));
         }
+        if (!rateLimiter.checkRegistrationRate(remoteAddress)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(AuthResponse.failure("Too many registration attempts. Please try again later."));
+        }
 
         User existing = userRepository.findByEmail(email).orElse(null);
         if (existing != null) {
@@ -232,12 +236,16 @@ public class AuthService {
         return true;
     }
 
+    private static final int RECONCILIATION_BATCH_SIZE = 50;
+
     @Scheduled(
             fixedDelayString = "${app.keycloak.email-verification.reconciliation-interval-ms:300000}",
             initialDelayString = "${app.keycloak.email-verification.reconciliation-interval-ms:300000}")
     public void reconcilePendingEmailVerifications() {
         List<User> eligibleUsers = userRepository.findAllEligibleForEmailVerificationReconciliation(
-                UserStatus.PENDING_VERIFICATION, UserStatus.ACTIVE);
+                UserStatus.PENDING_VERIFICATION,
+                UserStatus.ACTIVE,
+                org.springframework.data.domain.PageRequest.of(0, RECONCILIATION_BATCH_SIZE));
         for (User user : eligibleUsers) {
             try {
                 synchronizeEmailVerification(user.getKeycloakId());
@@ -311,9 +319,18 @@ public class AuthService {
 
     @Transactional
     public ResponseEntity<?> completeGoogleLogin(GoogleLoginExchangeRequest request) {
+        return completeGoogleLogin(request, UNKNOWN_CLIENT_ADDRESS);
+    }
+
+    @Transactional
+    public ResponseEntity<?> completeGoogleLogin(GoogleLoginExchangeRequest request, String remoteAddress) {
         if (request == null) {
             log.warn("event=google_login_failed stage=complete_login reason=null_request");
             return unauthorized("Google sign in could not be completed");
+        }
+        if (!rateLimiter.checkGoogleLoginRate(remoteAddress)) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                    .body(AuthResponse.failure("Too many sign-in attempts. Please try again later."));
         }
         try {
             KeycloakTokenResponse tokens = keycloakAuthService.exchangeGoogleAuthorizationCode(

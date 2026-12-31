@@ -18,6 +18,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.springframework.stereotype.Service;
 
 import java.awt.Color;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -51,6 +52,20 @@ public class InvoicePdfService {
     private static final DateTimeFormatter DATE_FORMAT =
             DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.ENGLISH);
 
+    private final byte[] regularFontBytes;
+    private final byte[] boldFontBytes;
+    private final byte[] logoBytes;
+
+    public InvoicePdfService() {
+        try {
+            this.regularFontBytes = loadResourceBytes("/fonts/NotoSans-Regular.ttf");
+            this.boldFontBytes = loadResourceBytes("/fonts/NotoSans-Bold.ttf");
+            this.logoBytes = loadResourceBytes("/branding/logo_in_ui.png");
+        } catch (IOException exception) {
+            throw new IllegalStateException("Failed to preload invoice PDF resources", exception);
+        }
+    }
+
     public byte[] generate(InvoiceResponse invoice, InvoicePaymentHistoryResponse paymentHistory) {
         try (PDDocument document = new PDDocument();
              ByteArrayOutputStream output = new ByteArrayOutputStream()) {
@@ -67,27 +82,22 @@ public class InvoicePdfService {
     }
 
     private PdfFonts loadFonts(PDDocument document) throws IOException {
-        try (InputStream regularStream = resource("/fonts/NotoSans-Regular.ttf");
-             InputStream boldStream = resource("/fonts/NotoSans-Bold.ttf")) {
-            return new PdfFonts(
-                    PDType0Font.load(document, regularStream),
-                    PDType0Font.load(document, boldStream));
-        }
+        return new PdfFonts(
+                PDType0Font.load(document, new ByteArrayInputStream(regularFontBytes)),
+                PDType0Font.load(document, new ByteArrayInputStream(boldFontBytes)));
     }
 
     private PDImageXObject loadLogo(PDDocument document) throws IOException {
-        try (InputStream logoStream = resource("/branding/logo_in_ui.png")) {
-            byte[] bytes = logoStream.readAllBytes();
-            return PDImageXObject.createFromByteArray(document, bytes, "DelivFlow logo");
-        }
+        return PDImageXObject.createFromByteArray(document, logoBytes, "DelivFlow logo");
     }
 
-    private InputStream resource(String path) throws IOException {
-        InputStream stream = getClass().getResourceAsStream(path);
-        if (stream == null) {
-            throw new IOException("Missing PDF resource: " + path);
+    private byte[] loadResourceBytes(String path) throws IOException {
+        try (InputStream stream = getClass().getResourceAsStream(path)) {
+            if (stream == null) {
+                throw new IOException("Missing PDF resource: " + path);
+            }
+            return stream.readAllBytes();
         }
-        return stream;
     }
 
     private record PdfFonts(PDFont regular, PDFont bold) {
@@ -151,9 +161,11 @@ public class InvoicePdfService {
             drawStatusBadge(invoice.status());
             y -= 58;
 
-            drawText(MARGIN, y, 13, fonts.bold, NAVY, value(invoice.workspaceName()));
-            drawText(MARGIN, y - 18, 9, fonts.regular, SLATE, "Agency");
-            y -= 42;
+            List<String> workspaceLines = wrapText(value(invoice.workspaceName()), fonts.bold, 13, CONTENT_WIDTH);
+            drawLines(MARGIN, y, 13, fonts.bold, NAVY, workspaceLines);
+            float workspaceHeight = Math.max(1, workspaceLines.size()) * 16;
+            drawText(MARGIN, y - workspaceHeight - 2, 9, fonts.regular, SLATE, "Agency");
+            y -= workspaceHeight + 26;
 
             drawMetadataRow("Issue date", date(invoice.issueDate()), "Due date", date(invoice.dueDate()));
             drawMetadataRow("Invoice status", invoiceStatus(invoice.status()), "Payment status",
@@ -162,16 +174,26 @@ public class InvoicePdfService {
         }
 
         private void renderClientAndProject(InvoiceResponse invoice) throws IOException {
-            ensureSpace(92);
+            float columnWidth = CONTENT_WIDTH / 2 - 12;
+            List<String> clientNameLines = wrapText(value(invoice.clientName()), fonts.bold, 11, columnWidth);
+            List<String> clientEmailLines = hasText(invoice.clientEmail())
+                    ? wrapText(invoice.clientEmail().trim(), fonts.regular, 9, columnWidth)
+                    : List.of();
+            List<String> projectNameLines = wrapText(value(invoice.projectName()), fonts.regular, 9, columnWidth);
+
+            float leftHeight = clientNameLines.size() * 14 + clientEmailLines.size() * LINE_HEIGHT;
+            float rightHeight = 14 + projectNameLines.size() * LINE_HEIGHT;
+            float blockHeight = Math.max(42, Math.max(leftHeight, rightHeight)) + 18;
+            ensureSpace(blockHeight + 30);
+
             drawSectionTitle("BILL TO");
-            drawText(MARGIN, y, 11, fonts.bold, NAVY, value(invoice.clientName()));
-            if (hasText(invoice.clientEmail())) {
-                drawText(MARGIN, y - 17, 9, fonts.regular, SLATE, invoice.clientEmail().trim());
+            drawLines(MARGIN, y, 11, fonts.bold, NAVY, clientNameLines);
+            if (!clientEmailLines.isEmpty()) {
+                drawLines(MARGIN, y - clientNameLines.size() * 14 - 3, 9, fonts.regular, SLATE, clientEmailLines);
             }
             drawText(PAGE_WIDTH / 2, y, 11, fonts.bold, NAVY, "PROJECT");
-            drawText(PAGE_WIDTH / 2, y - 17, 9, fonts.regular, SLATE,
-                    value(invoice.projectName()));
-            y -= 60;
+            drawLines(PAGE_WIDTH / 2, y - 17, 9, fonts.regular, SLATE, projectNameLines);
+            y -= blockHeight;
             if (hasText(invoice.description())) {
                 drawWrappedText(MARGIN, y, 9, fonts.regular, SLATE,
                         invoice.description().trim(), CONTENT_WIDTH);
@@ -243,12 +265,13 @@ public class InvoicePdfService {
 
             drawPaymentHeader();
             for (InvoicePaymentResponse payment : payments) {
-                float rowHeight = 30;
+                List<String> referenceLines = wrapText(value(payment.referenceNumber()), fonts.regular, 8, 125);
+                float rowHeight = Math.max(30, referenceLines.size() * LINE_HEIGHT + TABLE_ROW_PADDING + 4);
                 boolean startedNewPage = ensureTableRow(rowHeight);
                 if (startedNewPage) {
                     drawPaymentHeader();
                 }
-                drawPaymentRow(payment, rowHeight, currencyCode);
+                drawPaymentRow(payment, referenceLines, rowHeight, currencyCode);
             }
         }
 
@@ -295,14 +318,14 @@ public class InvoicePdfService {
         }
 
         private void drawPaymentRow(
-                InvoicePaymentResponse payment, float rowHeight, String currencyCode) throws IOException {
+                InvoicePaymentResponse payment, List<String> referenceLines,
+                float rowHeight, String currencyCode) throws IOException {
             drawRect(MARGIN, y - rowHeight, CONTENT_WIDTH, rowHeight, BORDER);
-            float textY = y - 19;
+            float textY = y - 18;
             drawText(MARGIN + 8, textY, 8, fonts.regular, NAVY, date(payment.paymentDate()));
             drawText(MARGIN + 115, textY, 8, fonts.regular, NAVY,
                     paymentMethod(payment.paymentMethod()));
-            drawText(MARGIN + 278, textY, 8, fonts.regular, NAVY,
-                    value(payment.referenceNumber()));
+            drawLines(MARGIN + 278, textY, 8, fonts.regular, NAVY, referenceLines);
             drawText(PAGE_WIDTH - MARGIN - 8, textY, 8, fonts.bold, NAVY,
                     money(payment.amount(), currencyCode), true);
             y -= rowHeight;
@@ -374,7 +397,7 @@ public class InvoicePdfService {
 
         private void drawText(float x, float y, float size, PDFont font, Color color,
                               String text, boolean rightAligned) throws IOException {
-            String safeText = sanitize(text);
+            String safeText = sanitizeForFont(text, font);
             float textX = rightAligned ? x - textWidth(safeText, font, size) : x;
             content.beginText();
             content.setFont(font, size);
@@ -501,7 +524,33 @@ public class InvoicePdfService {
         }
 
         private float textWidth(String text, PDFont font, float size) throws IOException {
-            return font.getStringWidth(sanitize(text)) / 1000 * size;
+            return font.getStringWidth(sanitizeForFont(text, font)) / 1000 * size;
+        }
+
+        private String sanitizeForFont(String value, PDFont font) {
+            String normalized = sanitize(value);
+            if (normalized.isEmpty()) {
+                return normalized;
+            }
+            StringBuilder safe = new StringBuilder(normalized.length());
+            int index = 0;
+            while (index < normalized.length()) {
+                int codePoint = normalized.codePointAt(index);
+                int charCount = Character.charCount(codePoint);
+                if (codePoint >= 0x20 && codePoint <= 0x7E) {
+                    safe.append((char) codePoint);
+                } else {
+                    String glyph = new String(Character.toChars(codePoint));
+                    try {
+                        font.encode(glyph);
+                        safe.append(glyph);
+                    } catch (IOException | IllegalArgumentException ex) {
+                        safe.append('?');
+                    }
+                }
+                index += charCount;
+            }
+            return safe.toString();
         }
 
         private String sanitize(String value) {

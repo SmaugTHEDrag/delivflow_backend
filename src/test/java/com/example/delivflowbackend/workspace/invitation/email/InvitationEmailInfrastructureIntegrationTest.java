@@ -127,7 +127,7 @@ class InvitationEmailInfrastructureIntegrationTest {
                         "workspace.invitation.email.requested",
                         "v1:encrypted-test-payload",
                         confirmation);
-                assertThat(confirmation.getFuture().get(10, TimeUnit.SECONDS).isAck()).isTrue();
+                assertThat(confirmation.getFuture().get(10, TimeUnit.SECONDS).ack()).isTrue();
                 rabbitTemplate.execute(channel -> {
                     GetResponse message = channel.basicGet(QUEUE, false);
                     assertThat(message).isNotNull();

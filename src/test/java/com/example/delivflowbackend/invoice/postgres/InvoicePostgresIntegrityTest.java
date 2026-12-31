@@ -5,9 +5,11 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -21,6 +23,9 @@ class InvoicePostgresIntegrityTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @MockitoBean
+    private JwtDecoder jwtDecoder;
 
     @DynamicPropertySource
     static void configurePostgres(DynamicPropertyRegistry registry) {
@@ -48,9 +53,15 @@ class InvoicePostgresIntegrityTest {
                         + "where table_name = 'invoices' and column_name = 'currency_code'",
                 String.class);
 
-        assertThat(flywayVersion).isEqualTo(16);
+        String unitPriceConstraintDef = jdbcTemplate.queryForObject(
+                "select pg_get_constraintdef(oid) from pg_constraint "
+                        + "where conname = 'ck_invoice_items_unit_price_limit'",
+                String.class);
+
+        assertThat(flywayVersion).isGreaterThanOrEqualTo(18);
         assertThat(currencyConstraints).isEqualTo(1);
         assertThat(paymentConstraints).isEqualTo(2);
         assertThat(currencyDefault).contains("VND");
+        assertThat(unitPriceConstraintDef).contains("9999999999999.99");
     }
 }

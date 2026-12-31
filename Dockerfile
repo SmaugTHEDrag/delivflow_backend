@@ -26,7 +26,7 @@ RUN addgroup --system --gid 10001 spring \
 USER spring:spring
 
 ENV PORT=8080 \
-    JAVA_OPTS="-XX:MaxRAMPercentage=50.0 -XX:InitialRAMPercentage=25.0 -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -Xss256k"
+    JAVA_OPTS="-XX:MaxRAMPercentage=45.0 -XX:InitialRAMPercentage=20.0 -XX:MaxMetaspaceSize=160m -XX:ReservedCodeCacheSize=48m -XX:+UseSerialGC -Xss256k"
 
 EXPOSE 8080
 

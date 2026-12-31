@@ -82,7 +82,7 @@ class SecurityAuthorizationTest {
 
     @Test
     void registerDoesNotRequireAuthenticationOrCsrfToken() throws Exception {
-        when(authService.register(any(RegisterRequest.class))).thenReturn(ResponseEntity.status(201).build());
+        when(authService.register(any(RegisterRequest.class), anyString())).thenReturn(ResponseEntity.status(201).build());
 
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -110,7 +110,7 @@ class SecurityAuthorizationTest {
                                 .toTokenResponse(),
                         UserResponse.builder().email("person@example.com").username("person")
                                 .firstName("Person").lastName("User").build()));
-        org.mockito.Mockito.doReturn(loginResponse).when(authService).login(any(LoginRequest.class));
+        org.mockito.Mockito.doReturn(loginResponse).when(authService).login(any(LoginRequest.class), anyString());
 
         mockMvc.perform(post("/api/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)

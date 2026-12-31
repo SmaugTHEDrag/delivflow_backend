@@ -1,7 +1,9 @@
 package com.example.delivflowbackend.deliverable.service;
 
+import com.example.delivflowbackend.common.exception.ConflictException;
 import com.example.delivflowbackend.common.security.CurrentUserService;
 import com.example.delivflowbackend.deliverable.dto.CreateDeliverableRequest;
+import com.example.delivflowbackend.deliverable.dto.DecisionRequest;
 import com.example.delivflowbackend.deliverable.entity.*;
 import com.example.delivflowbackend.deliverable.repository.*;
 import com.example.delivflowbackend.project.entity.Project;
@@ -195,7 +197,7 @@ class DeliverableServiceTest {
                         .status(MembershipStatus.ACTIVE).build()));
         when(deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()))
                 .thenReturn(List.of(draft, submitted));
-        when(versionRepository.findByDeliverableIdOrderByVersionNoAsc(any(UUID.class)))
+        when(versionRepository.findByDeliverableIdInOrderByVersionNoAsc(List.of(submitted.getId())))
                 .thenReturn(List.of());
 
         List<com.example.delivflowbackend.deliverable.dto.DeliverableResponse> result =
@@ -253,6 +255,8 @@ class DeliverableServiceTest {
                 .thenReturn(List.of(returned));
         when(deliverableRepository.findByIdAndProjectId(returned.getId(), project.getId()))
                 .thenReturn(Optional.of(returned));
+        when(versionRepository.findByDeliverableIdInOrderByVersionNoAsc(List.of(returned.getId())))
+                .thenReturn(List.of(submitted, draftRevision));
         when(versionRepository.findByDeliverableIdOrderByVersionNoAsc(returned.getId()))
                 .thenReturn(List.of(submitted, draftRevision));
 
@@ -296,5 +300,106 @@ class DeliverableServiceTest {
                 version.getVersionNo() == 2
                         && version.getStatus() == DeliverableVersionStatus.DRAFT
                         && "Revised description".equals(version.getDescription())));
+    }
+
+    @Test
+    void clientProjectActivityHidesInternalInvoiceAndPaymentEvents() {
+        when(currentUserService.getCurrentUser()).thenReturn(client);
+        when(workspaceMemberRepository.findByIdWorkspaceIdAndIdUserIdAndStatus(
+                eq(workspace.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(WorkspaceMember.builder().role(WorkspaceRole.MEMBER).build()));
+        when(projectMemberRepository.findByIdProjectIdAndIdUserIdAndStatus(
+                eq(project.getId()), eq(client.getId()), eq(MembershipStatus.ACTIVE)))
+                .thenReturn(Optional.of(ProjectMember.builder()
+                        .project(project).user(client).role(ProjectRole.CLIENT)
+                        .status(MembershipStatus.ACTIVE).build()));
+        when(deliverableRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()))
+                .thenReturn(List.of());
+
+        ActivityLog invoiceCreated = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(project)
+                .action("INVOICE_CREATED").entityType("INVOICE").entityId(UUID.randomUUID()).build();
+        ActivityLog invoiceIssued = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(project)
+                .action("INVOICE_ISSUED").entityType("INVOICE").entityId(UUID.randomUUID()).build();
+        ActivityLog paymentRecorded = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(project)
+                .action("PAYMENT_RECORDED").entityType("INVOICE_PAYMENT").entityId(UUID.randomUUID()).build();
+        ActivityLog submitted = ActivityLog.builder()
+                .id(UUID.randomUUID()).workspace(workspace).project(project)
+                .action("DELIVERABLE_SUBMITTED").entityType("DELIVERABLE").entityId(UUID.randomUUID()).build();
+        when(activityLogRepository.findByProjectIdOrderByCreatedAtDesc(project.getId()))
+                .thenReturn(List.of(invoiceCreated, invoiceIssued, paymentRecorded, submitted));
+
+        var result = service.listActivity(workspace.getId(), project.getId());
+
+        assertEquals(1, result.size());
+        assertEquals("DELIVERABLE_SUBMITTED", result.get(0).action());
+    }
+
+    @Test
+    void createCommentAndDecideRejectArchivedProjectAndArchivedWorkspace() {
+        project.setStatus(ProjectStatus.ARCHIVED);
+        assertThrows(ConflictException.class, () -> service.createComment(
+                workspace.getId(), project.getId(), UUID.randomUUID(), UUID.randomUUID(),
+                new com.example.delivflowbackend.deliverable.dto.CreateCommentRequest("Note", null)));
+        assertThrows(ConflictException.class, () -> service.decide(
+                workspace.getId(), project.getId(), UUID.randomUUID(), UUID.randomUUID(),
+                new DecisionRequest(ApprovalDecision.APPROVE, null)));
+
+        project.setStatus(ProjectStatus.ACTIVE);
+        workspace.setArchivedAt(java.time.Instant.now());
+        assertThrows(com.example.delivflowbackend.common.exception.ResourceNotFoundException.class,
+                () -> service.createComment(
+                        workspace.getId(), project.getId(), UUID.randomUUID(), UUID.randomUUID(),
+                        new com.example.delivflowbackend.deliverable.dto.CreateCommentRequest("Note", null)));
+        assertThrows(com.example.delivflowbackend.common.exception.ResourceNotFoundException.class,
+                () -> service.decide(
+                        workspace.getId(), project.getId(), UUID.randomUUID(), UUID.randomUUID(),
+                        new DecisionRequest(ApprovalDecision.APPROVE, null)));
+    }
+
+    @Test
+    void listDeliverablesBatchesVersionsAndApprovalsWithoutNPlusOneAndSupportsPagination() {
+        Deliverable d1 = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("D1").status(DeliverableStatus.IN_REVIEW)
+                .createdBy(agency).build();
+        Deliverable d2 = Deliverable.builder()
+                .id(UUID.randomUUID()).project(project).title("D2").status(DeliverableStatus.APPROVED)
+                .createdBy(agency).build();
+        DeliverableVersion v1 = DeliverableVersion.builder()
+                .id(UUID.randomUUID()).deliverable(d1).versionNo(1)
+                .status(DeliverableVersionStatus.IN_REVIEW).createdBy(agency).build();
+        DeliverableVersion v2 = DeliverableVersion.builder()
+                .id(UUID.randomUUID()).deliverable(d2).versionNo(1)
+                .status(DeliverableVersionStatus.APPROVED).createdBy(agency).build();
+
+        when(deliverableRepository.findByProjectIdOrderByCreatedAtDesc(
+                eq(project.getId()), eq(org.springframework.data.domain.PageRequest.of(0, 100))))
+                .thenReturn(List.of(d1, d2));
+        when(versionRepository.findByDeliverableIdInOrderByVersionNoAsc(List.of(d1.getId(), d2.getId())))
+                .thenReturn(List.of(v1, v2));
+        when(approvalRepository.findByVersionIdIn(List.of(v1.getId(), v2.getId())))
+                .thenReturn(List.of());
+
+        var result = service.listDeliverables(workspace.getId(), project.getId(), 0, 250);
+
+        assertEquals(2, result.size());
+        verify(versionRepository, times(1)).findByDeliverableIdInOrderByVersionNoAsc(List.of(d1.getId(), d2.getId()));
+        verify(approvalRepository, times(1)).findByVersionIdIn(List.of(v1.getId(), v2.getId()));
+        verify(versionRepository, never()).findByDeliverableIdOrderByVersionNoAsc(any());
+        verify(approvalRepository, never()).findByVersionId(any());
+    }
+
+    @Test
+    void markAllNotificationsReadUsesSingleBulkUpdate() {
+        when(notificationRepository.markAllReadForUser(eq(agency.getId()), any(), eq(NotificationStatus.READ)))
+                .thenReturn(5);
+
+        service.markAllNotificationsRead();
+
+        verify(notificationRepository).markAllReadForUser(eq(agency.getId()), any(), eq(NotificationStatus.READ));
+        verify(notificationRepository, never()).findByUserIdOrderByCreatedAtDesc(any());
+        verify(notificationRepository, never()).saveAll(any());
     }
 }
